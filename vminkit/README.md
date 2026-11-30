@@ -11,7 +11,7 @@
 | --- | --- | --- |
 | 0. 덱 생성 | `00_gen_decks.py` | 완료 |
 | 1. 데이터 추출 | `01_extract.py` | 완료 |
-| 2. 학습 | `02_train.py` | 예정 |
+| 2. 학습 | `02_train.py` | 완료 |
 | 3. 평가 | `03_evaluate.py` | 예정 |
 | 4. 활용 (GUI) | `04_studio.py` | 예정 |
 
@@ -85,9 +85,26 @@ python vminkit/01_extract.py --config vminkit/configs/my_node.json --workers 8
 
 QC 는 문제를 표시만 하고 자동으로 고치지 않는다. 이미 결과가 있으면 멈추고, `--force` 를 줘야 덮어쓴다.
 
+## 2단계: 학습
+
+```bash
+python vminkit/02_train.py --config vminkit/configs/my_node.json                 # read, write 둘 다
+python vminkit/02_train.py --config ... --mode read --device cuda
+python vminkit/02_train.py --config ... --exclude bad_decks.csv                  # QC 에서 뺄 덱
+python vminkit/02_train.py --config ... --holdout 0 --tag all                    # 평가 끝난 뒤 전체로
+```
+
+- 논문(`manuscript/code/v_b_forward.py`)과 같은 모델: 입력 10축 + Vop, mu 는 ExactGP, sigma 는 log sigma
+  ExactGP (둘 다 Matern 5/2 + ARD), MC 잡음(sigma/√N, sigma/√(2N)) 반영, Adam lr 0.1, 150 iter,
+  조건 단위 hold-out 15 % (seed 42).
+- GPU 가 있으면 자동으로 쓴다 (`--device auto`). 없으면 CPU.
+- `--exclude`: `deck` 열이 있는 csv(예: `qc_issues_read.csv` 를 골라 저장한 것) 또는 한 줄에 덱 하나인 txt.
+- 출력 (`work/<노드>/02_train/<mode>/`): `model.pt`, `meta.json`, `split.csv`, `train.md`, `train_loss.png`.
+
 ## 시험
 
 ```bash
 python vminkit/tests/test_gen_decks.py  # 논문 조건과 일치, 덱 생성 → 추출까지 이어지는지
 python vminkit/tests/test_extract.py    # 가짜 PrimeSim 덱 60개로 끝까지 실행
+python vminkit/tests/test_train.py      # 해석식 가짜 데이터로 학습 → 저장 → 불러오기
 ```

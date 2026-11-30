@@ -1,0 +1,99 @@
+"""02_train 시험: 해석식으로 만든 가짜 dataset_read.csv 로 학습 → 저장 → 다시 불러오기.
+
+    python vminkit/tests/test_train.py
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+
+spec = importlib.util.spec_from_file_location("train", ROOT / "02_train.py")
+train = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(train)  # type: ignore[union-attr]
+
+from core.axes import MODEL_AXES  # noqa: E402
+from core.gp import Surrogate  # noqa: E402
+
+VOPS = [0.4, 0.5, 0.6, 0.7, 0.8]
+
+
+def truth(c, vop):
+    """mu, sigma (mV). Vop·cn·pu·wl_ratio 에 따라 변하는 매끈한 함수."""
+    mu = 250 * vop - 0.6 * c["cn"] + 0.4 * c["pu"] - 80 * (1 - c["wl_ratio"]) + 5 * (c["l_com"] - 1)
+    sg = 12 * (0.7 + 0.5 * c["l_com"]) * (1 + 0.003 * c["pu"]) * (1.1 - 0.2 * vop)
+    return mu, sg
+
+
+def make_dataset(n_cond, rng):
+    rows = []
+    for cid in range(n_cond):
+        c = dict(cn=float(rng.integers(-60, 61)), sk=float(rng.integers(-20, 21)),
+                 pu=float(rng.integers(-60, 61)), lpu=rng.uniform(0.7, 1.3), l_com=rng.uniform(0.7, 1.3),
+                 l_sk=rng.uniform(-0.075, 0.075), mpu=rng.uniform(0.7, 1.3), m_com=rng.uniform(0.7, 1.3),
+                 m_sk=rng.uniform(-0.075, 0.075),
+                 wl_ratio=1.0 if cid % 5 == 0 else round(rng.uniform(0.8, 1.0), 3))
+        for v in VOPS:
+            mu, sg = truth(c, v)
+            n = 5000
+            rows.append(dict(cond_id=cid, deck=f"d{cid}_{v}", **c, vop=v, temp=125,
+                             mu_mV=mu + rng.normal(0, sg / np.sqrt(n)),
+                             sigma_mV=sg * (1 + rng.normal(0, 1 / np.sqrt(2 * n))),
+                             median_mV=mu, n_mc=n, n_nan=0, sim_dir="x", result_file="x"))
+    return pd.DataFrame(rows)
+
+
+def main():
+    rng = np.random.default_rng(0)
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        cfg = json.load(open(ROOT / "configs" / "example_node.json", encoding="utf-8"))
+        cfg["work_dir"] = str(tmp / "work")
+        cp = tmp / "node.json"
+        cp.write_text(json.dumps(cfg))
+        (tmp / "work" / "01_extract").mkdir(parents=True)
+        df = make_dataset(160, rng)
+        df.to_csv(tmp / "work" / "01_extract" / "dataset_read.csv", index=False)
+        (tmp / "ex.csv").write_text("deck\nd3_0.4\nd3_0.5\n")
+
+        train.main(["--config", str(cp), "--mode", "read", "--n-iter", "150", "--exclude", str(tmp / "ex.csv")])
+        out = tmp / "work" / "02_train" / "read"
+        meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
+        assert meta["axes"] == MODEL_AXES + ["vop"]
+        assert meta["n_rows"] == 798 and meta["n_holdout"] in (118, 120), (meta["n_rows"], meta["n_holdout"])
+        split = pd.read_csv(out / "split.csv")
+        assert split.groupby("cond_id")["split"].nunique().max() == 1   # 조건이 양쪽에 걸치지 않음
+
+        surr, meta2 = Surrogate.load(out / "model.pt")
+        assert meta2["dataset_sha256_16"] == meta["dataset_sha256_16"]
+        ho = df[df["cond_id"].isin(split[split["split"] == "holdout"]["cond_id"])]
+        X = ho[MODEL_AXES + ["vop"]].to_numpy(float)
+        mu, mu_sd, sg, _ = surr.predict(X)
+        err_mu = np.sqrt(np.mean((mu * 1e3 - ho["mu_mV"]) ** 2))
+        err_sg = np.sqrt(np.mean((sg * 1e3 - ho["sigma_mV"]) ** 2))
+        print(f"  hold-out RMSE  mu {err_mu:.2f} mV (값 범위 {np.ptp(ho['mu_mV']):.0f} mV), "
+              f"sigma {err_sg:.3f} mV")
+        assert err_mu < 3.0 and err_sg < 0.5, (err_mu, err_sg)
+        assert meta["lengthscale_mu"]["wl_ratio"] < meta["lengthscale_mu"]["m_sk"]  # wl_ratio 가 영향 있는 축
+        assert (out / "train.md").exists() and (out / "train_loss.png").exists()
+
+        try:
+            train.main(["--config", str(cp), "--mode", "read"])
+            raise AssertionError("--force 없이 덮어씀")
+        except SystemExit as e:
+            assert "--force" in str(e)
+        print((out / "train.md").read_text(encoding="utf-8"))
+    print("OK test_train")
+
+
+if __name__ == "__main__":
+    main()
