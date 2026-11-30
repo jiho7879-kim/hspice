@@ -46,6 +46,15 @@ BOUNDS_W = (1e-10, 1e1)
 SQ5 = np.sqrt(5.0)
 
 
+def _mem() -> str:
+    """지금까지 최대 메모리 (리눅스). 어디서 죽었는지 로그로 알 수 있게."""
+    try:
+        import resource
+        return f"최대 메모리 {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB"
+    except Exception:
+        return ""
+
+
 def _matern(A: np.ndarray, B: np.ndarray, ls: np.ndarray, c: float, block: int = 1024) -> np.ndarray:
     """c · Matern52 (len(A), len(B)). 행 블록 단위로 만들어 임시 배열을 작게 유지."""
     out = np.empty((len(A), len(B)))
@@ -218,15 +227,17 @@ class Surrogate:
 
         hist: Dict[str, List[float]] = {}
         for col, name in ((0, "mu"), (1, "sigma")):
+            log(f"  [{name}] 하이퍼파라미터 찾는 중...")
             t0 = time.time()
             self.theta[col], lml = fit_hyper(Xs[sub], ts[sub, col], self.noise_sd(col)[sub] ** 2 + 1e-10,
                                              restarts, rng)
             hist[name] = [lml]
-            log(f"  [{name}] 하이퍼파라미터 {time.time() - t0:.0f}s, log marginal likelihood {lml:.1f}")
+            log(f"  [{name}] 하이퍼파라미터 {time.time() - t0:.0f}s, log marginal likelihood {lml:.1f}, {_mem()}")
+            log(f"  [{name}] 전체 {n}행 최종 모델 만드는 중 (약 {n ** 2 * 8 / 1e9:.1f} GB 필요)...")
             t0 = time.time()
             self.models[col] = self._final(col)
             log(f"  [{name}] 전체 {n}행 최종 모델 {time.time() - t0:.0f}s "
-                f"(메모리 약 {n ** 2 * 8 / 1e9:.2f} GB)")
+                f"{_mem()}")
         return hist
 
     # -- 예측 ---------------------------------------------------------------

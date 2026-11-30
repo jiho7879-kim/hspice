@@ -24,6 +24,19 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import os
+
+# numpy 를 불러오기 전에 BLAS 스레드 수를 정한다 (공용 서버에서 코어를 전부 잡으면 감시 프로그램이 죽이기도 함).
+# --threads N 으로 바꾼다. 기본 4.
+_THREADS = "4"
+for _i, _a in enumerate(sys.argv):
+    if _a == "--threads" and _i + 1 < len(sys.argv):
+        _THREADS = sys.argv[_i + 1]
+    elif _a.startswith("--threads="):
+        _THREADS = _a.split("=", 1)[1]
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ[_k] = _THREADS
+
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -201,6 +214,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--mode", default="all")
     ap.add_argument("--tag", default="")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--threads", default="4", help="CPU 스레드 수 (기본 4)")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)

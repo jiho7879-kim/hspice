@@ -31,6 +31,19 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import os
+
+# numpy 를 불러오기 전에 BLAS 스레드 수를 정한다 (공용 서버에서 코어를 전부 잡으면 감시 프로그램이 죽이기도 함).
+# --threads N 으로 바꾼다. 기본 4.
+_THREADS = "4"
+for _i, _a in enumerate(sys.argv):
+    if _a == "--threads" and _i + 1 < len(sys.argv):
+        _THREADS = sys.argv[_i + 1]
+    elif _a.startswith("--threads="):
+        _THREADS = _a.split("=", 1)[1]
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ[_k] = _THREADS
+
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -77,6 +90,15 @@ def load_dataset(cfg: Dict[str, Any], mode: str, exclude: Optional[str]):
     return df, n_raw, notes, path, digest
 
 
+def _mem_limit() -> str:
+    try:
+        import resource
+        v = resource.getrlimit(resource.RLIMIT_AS)[0]
+        return "없음 (ulimit -v unlimited)" if v == resource.RLIM_INFINITY else f"ulimit -v {v / 1e9:.1f} GB"
+    except Exception:
+        return "알 수 없음"
+
+
 def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     import pandas as pd
     from core.gp import MODEL_FILE, Surrogate, grouped_split
@@ -95,6 +117,7 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     df, n_raw, notes, ds_path, digest = load_dataset(cfg, mode, a.exclude)
     m = cfg["modes"][mode]
     log(f"[{mode}] {m['metric']}  데이터 {len(df)}/{n_raw}행, 조건 {df['cond_id'].nunique()}개")
+    log(f"  CPU 스레드 {os.environ.get('OMP_NUM_THREADS')}, 메모리 제한 {_mem_limit()}")
     for n in notes:
         log(f"  - {n}")
 
@@ -203,6 +226,7 @@ def main(argv: Optional[List[str]] = None) -> None:
                     help="학습에서 뺄 덱 목록 (deck 열이 있는 csv, 또는 한 줄에 덱 하나인 txt)")
     ap.add_argument("--tag", default="", help="결과 폴더 이름 뒤에 붙일 이름 (예: all)")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--threads", default="4", help="CPU 스레드 수 (기본 4)")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)
