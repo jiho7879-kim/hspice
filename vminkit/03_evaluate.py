@@ -83,6 +83,8 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     if len(ho) == 0:
         raise SystemExit("hold-out 행이 없습니다 (--holdout 0 으로 학습한 모델은 평가할 수 없음)")
 
+    sc = meta.get("sigma_col", "sigma_mV")
+    ho["sigma_true_mV"] = ho[sc]
     cols = meta["axes"]
     X = ho[cols].to_numpy(float)
     t0 = time.time()
@@ -90,7 +92,17 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     ho["mu_pred_mV"], ho["mu_sd_mV"] = mu * 1e3, mu_sd * 1e3
     ho["sigma_pred_mV"], ho["sigma_sd_mV"] = sg * 1e3, sg_sd * 1e3
     mu_rmse, mu_r2 = rmse_r2(ho["mu_pred_mV"].to_numpy(), ho["mu_mV"].to_numpy())
-    sg_rmse, sg_r2 = rmse_r2(ho["sigma_pred_mV"].to_numpy(), ho["sigma_mV"].to_numpy())
+    sg_rmse, sg_r2 = rmse_r2(ho["sigma_pred_mV"].to_numpy(), ho["sigma_true_mV"].to_numpy())
+    ho["sigma_rel_err"] = ho["sigma_pred_mV"] / ho["sigma_true_mV"] - 1
+    ho["mu_err_mV"] = ho["mu_pred_mV"] - ho["mu_mV"]
+    by_vop = []
+    for v, g in ho.groupby("vop"):
+        by_vop.append({"vop": float(v), "n": int(len(g)),
+                       "mu_rmse_mV": float(np.sqrt(np.mean(g["mu_err_mV"] ** 2))),
+                       "sigma_rmse_mV": float(np.sqrt(np.mean((g["sigma_pred_mV"] - g["sigma_true_mV"]) ** 2))),
+                       "sigma_rel_p50": float(g["sigma_rel_err"].abs().median()),
+                       "sigma_rel_p90": float(g["sigma_rel_err"].abs().quantile(0.9)),
+                       "sigma_true_mean": float(g["sigma_true_mV"].mean())})
 
     zt = meta["z_target"]
     vrows = []
@@ -99,18 +111,31 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         if len(g) < 2:
             continue
         vops = g["vop"].to_numpy()
-        a_, ca = vmin_from_z((g["mu_mV"] / g["sigma_mV"]).to_numpy()[None], zt, vops)
-        b_, cb = vmin_from_z((g["mu_pred_mV"] / g["sigma_pred_mV"]).to_numpy()[None], zt, vops)
+        mt, st = g["mu_mV"].to_numpy(), g["sigma_true_mV"].to_numpy()
+        mp, sp = g["mu_pred_mV"].to_numpy(), g["sigma_pred_mV"].to_numpy()
+        a_, ca = vmin_from_z((mt / st)[None], zt, vops)
+        b_, cb = vmin_from_z((mp / sp)[None], zt, vops)
+        c_, _ = vmin_from_z((mp / st)[None], zt, vops)     # mu 만 예측값 → mu 오차의 몫
+        d_, _ = vmin_from_z((mt / sp)[None], zt, vops)     # sigma 만 예측값 → sigma 오차의 몫
         vrows.append({"cond_id": cid, "wl_ratio": float(g["wl_ratio"].iloc[0]), "n_vop": len(g),
                       "vmin_true": a_[0], "vmin_pred": b_[0], "censored": bool(ca[0]),
-                      "pred_censored": bool(cb[0])})
+                      "pred_censored": bool(cb[0]), "vmin_mu_only": c_[0], "vmin_sigma_only": d_[0],
+                      "sigma_true_by_vop": " ".join(f"{x:.2f}" for x in st),
+                      "sigma_pred_by_vop": " ".join(f"{x:.2f}" for x in sp),
+                      "mu_true_by_vop": " ".join(f"{x:.1f}" for x in mt),
+                      "mu_pred_by_vop": " ".join(f"{x:.1f}" for x in mp)})
     vm = pd.DataFrame(vrows)
     scored = (~vm["censored"]) & vm["vmin_true"].notna() & vm["vmin_pred"].notna()
     err = (vm.loc[scored, "vmin_pred"] - vm.loc[scored, "vmin_true"]).to_numpy() * 1e3
     vm["err_mV"] = np.where(scored, (vm["vmin_pred"] - vm["vmin_true"]) * 1e3, np.nan)
 
     def r(e):
+        e = e[~np.isnan(e)]
         return float(np.sqrt(np.mean(e ** 2))) if len(e) else float("nan")
+
+    pred_fail = (~vm["censored"]) & vm["vmin_true"].notna() & vm["vmin_pred"].isna()
+    e_mu = ((vm.loc[scored, "vmin_mu_only"] - vm.loc[scored, "vmin_true"]) * 1e3).to_numpy()
+    e_sg = ((vm.loc[scored, "vmin_sigma_only"] - vm.loc[scored, "vmin_true"]) * 1e3).to_numpy()
 
     band = scored & (vm["vmin_true"] <= 0.7)
     one = scored & (np.abs(vm["wl_ratio"] - 1) < 1e-9)
@@ -130,6 +155,9 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "vmin_conditions_band_0p7": int(band.sum()),
         "vmin_rmse_mV_wl1": r(vm.loc[one, "err_mV"].to_numpy()), "n_wl1": int(one.sum()),
         "vmin_rmse_mV_wl_assist": r(vm.loc[assist, "err_mV"].to_numpy()), "n_wl_assist": int(assist.sum()),
+        "vmin_rmse_mV_mu_error_only": r(e_mu), "vmin_rmse_mV_sigma_error_only": r(e_sg),
+        "vmin_conditions_pred_fail": int(pred_fail.sum()),
+        "sigma_col": sc, "by_vop": by_vop,
         "predict_seconds": round(time.time() - t0, 1),
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -137,7 +165,7 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     ho.to_csv(out_dir / "holdout_predictions.csv", index=False)
     vm.to_csv(out_dir / "holdout_vmin.csv", index=False)
     plot(ho, vm, scored, res, out_dir / "parity.png")
-    write_report(res, meta, out_dir / "eval.md")
+    write_report(res, meta, out_dir / "eval.md", vm)
     print(f"[{name}] mu {mu_rmse:.3f} mV (R² {mu_r2:.4f}) | sigma {sg_rmse:.3f} mV (R² {sg_r2:.4f}) | "
           f"Vmin RMSE {res['vmin_rmse_mV']:.2f} mV ({res['vmin_conditions_scored']}조건) → {out_dir}/eval.md")
 
@@ -149,7 +177,7 @@ def plot(ho, vm, scored, res, path: Path) -> None:
 
     fig, ax = plt.subplots(1, 4, figsize=(17, 4))
     for a_, t, p, lab in ((ax[0], ho["mu_mV"], ho["mu_pred_mV"], "mu (mV)"),
-                          (ax[1], ho["sigma_mV"], ho["sigma_pred_mV"], "sigma (mV)")):
+                          (ax[1], ho["sigma_true_mV"], ho["sigma_pred_mV"], "sigma (mV)")):
         a_.scatter(t, p, s=5, alpha=0.5)
         lo, hi = float(min(t.min(), p.min())), float(max(t.max(), p.max()))
         a_.plot([lo, hi], [lo, hi], "k--", lw=0.8)
@@ -174,7 +202,7 @@ def plot(ho, vm, scored, res, path: Path) -> None:
     plt.close(fig)
 
 
-def write_report(res: Dict[str, Any], meta: Dict[str, Any], path: Path) -> None:
+def write_report(res: Dict[str, Any], meta: Dict[str, Any], path: Path, vm=None) -> None:
     f = lambda v, d=2: "-" if v != v else f"{v:.{d}f}"  # noqa: E731  (NaN → -)
     lines = [
         f"# 03_evaluate · {res['node']} · {res['mode']}{'_' + res['tag'] if res['tag'] else ''} ({res['metric']})",
@@ -198,6 +226,35 @@ def write_report(res: Dict[str, Any], meta: Dict[str, Any], path: Path) -> None:
         "",
         "참고: 논문 모델의 hold-out Vmin RMSE 는 read 4.04 mV, write 7.21 mV 였다 (9D, 다른 노드).",
         "",
+        "## Vmin 오차가 어디서 오는가",
+        "",
+        "한쪽만 예측값으로 바꾸고 나머지는 시뮬레이션 값을 넣어 Vmin 을 다시 구한 것:",
+        "",
+        f"- mu 만 예측값: Vmin RMSE {f(res['vmin_rmse_mV_mu_error_only'])} mV",
+        f"- sigma 만 예측값: Vmin RMSE {f(res['vmin_rmse_mV_sigma_error_only'])} mV",
+        f"- 시뮬레이션으로는 Vmin 이 있는데 예측은 범위 안에서 목표 z 에 못 미친 조건: "
+        f"{res['vmin_conditions_pred_fail']}개 (점수에서 빠짐)",
+        f"- sigma 값: `{res['sigma_col']}`",
+        "",
+        "| Vop (V) | 행 | mu RMSE (mV) | sigma 평균 (mV) | sigma RMSE (mV) | sigma 상대오차 P50 / P90 |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ] + [f"| {b['vop']:g} | {b['n']} | {b['mu_rmse_mV']:.2f} | {b['sigma_true_mean']:.2f} | "
+         f"{b['sigma_rmse_mV']:.3f} | {b['sigma_rel_p50']:.1%} / {b['sigma_rel_p90']:.1%} |"
+         for b in res["by_vop"]] + [
+        "",
+    ]
+    if vm is not None and vm["err_mV"].notna().any():
+        w = vm[vm["err_mV"].notna()].reindex(vm["err_mV"].abs().sort_values(ascending=False).index)
+        w = w[w["err_mV"].notna()].head(10)
+        lines += ["### Vmin 오차가 가장 큰 조건 10개 (값은 Vop 낮은 것부터)", "",
+                  "| cond | 오차 (mV) | sigma 시뮬 | sigma 예측 | mu 시뮬 | mu 예측 |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        lines += [f"| {int(r_['cond_id'])} | {r_['err_mV']:.1f} | {r_['sigma_true_by_vop']} | "
+                  f"{r_['sigma_pred_by_vop']} | {r_['mu_true_by_vop']} | {r_['mu_pred_by_vop']} |"
+                  for _, r_ in w.iterrows()]
+        lines += ["", "sigma 시뮬 값이 Vop 에 따라 들쭉날쭉하면 데이터 문제(튀는 MC 표본 등)이고, "
+                  "매끈한데 예측이 어긋나면 모델 문제다.", ""]
+    lines += [
         "그림 `parity.png`, 조건별 결과 `holdout_vmin.csv`, 행별 예측 `holdout_predictions.csv`.",
         "",
         "## 다음 단계",

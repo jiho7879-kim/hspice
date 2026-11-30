@@ -118,12 +118,30 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     m = cfg["modes"][mode]
     log(f"[{mode}] {m['metric']}  데이터 {len(df)}/{n_raw}행, 조건 {df['cond_id'].nunique()}개")
     log(f"  CPU 스레드 {os.environ.get('OMP_NUM_THREADS')}, 메모리 제한 {_mem_limit()}")
+    sig_col = "sigma_robust_mV" if a.sigma == "robust" else "sigma_mV"
+    if sig_col not in df.columns:
+        raise SystemExit("데이터셋에 sigma_robust_mV 가 없습니다. 01_extract.py --force 로 다시 뽑으세요.")
+    df = df[df[sig_col].notna() & (df[sig_col] > 0)].copy()
+    notes.append(f"sigma 값: {sig_col}" + (" (분위수 sigma, 꼬리에 튀는 표본 영향 없음)"
+                                           if a.sigma == "robust" else " (표준편차, 논문과 같음)"))
+    if a.sigma_qc == "drop":
+        from core.sigma_qc import flag_sigma
+        bad, pred = flag_sigma(df, col=sig_col, rel=a.sigma_tol)
+        if bad.any():
+            dropped = df[bad].assign(sigma_trend_mV=pred[bad])
+            dropped[["cond_id", "deck", "vop", "mu_mV", sig_col, "sigma_trend_mV"]].to_csv(
+                out_dir / "sigma_dropped.csv", index=False)
+            notes.append(f"sigma 가 Vop 추세에서 {a.sigma_tol:.0%} 넘게 벗어난 {int(bad.sum())}행 제외 "
+                         f"(`sigma_dropped.csv`, 끄려면 --sigma-qc keep)")
+            df = df[~bad].copy()
+        else:
+            notes.append("sigma Vop 추세 검사: 벗어난 행 없음")
     for n in notes:
         log(f"  - {n}")
 
     cols = MODEL_AXES + ["vop"]
     X = df[cols].to_numpy(float)
-    y = df[["mu_mV", "sigma_mV"]].to_numpy(float) * 1e-3              # mV → V
+    y = df[["mu_mV", sig_col]].to_numpy(float) * 1e-3              # mV → V
     n_mc = np.clip(df["n_mc"].to_numpy(float), 2, None)
     y_noise = np.column_stack([np.maximum(y[:, 1] / np.sqrt(n_mc), 1e-9),
                                np.maximum(y[:, 1] / np.sqrt(2 * n_mc), 1e-9)])
@@ -161,7 +179,8 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "dataset": str(ds_path.resolve()), "dataset_sha256_16": digest,
         "n_rows": int(len(df)), "n_train": int(tr.sum()), "n_holdout": int(test.sum()),
         "holdout": a.holdout, "seed": a.seed, "fit_rows": a.fit_rows, "restarts": a.restarts,
-        "exclude": a.exclude, "notes": notes, "backend": "numpy", "train_seconds": round(dt, 1),
+        "exclude": a.exclude, "sigma_col": sig_col, "sigma_qc": a.sigma_qc,
+        "sigma_tol": a.sigma_tol, "notes": notes, "backend": "numpy", "train_seconds": round(dt, 1),
         "log_marginal_likelihood": {k: v[-1] for k, v in hist.items()},
         "noise": {"mu_mc_sd_mV_median": float(np.median(noise_mu)),
                   "mu_extra_noise_sd_mV": extra_mu,
@@ -224,6 +243,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--exclude", default=None,
                     help="학습에서 뺄 덱 목록 (deck 열이 있는 csv, 또는 한 줄에 덱 하나인 txt)")
+    ap.add_argument("--sigma", default="std", choices=["std", "robust"],
+                    help="학습할 sigma: std = 표준편차 (논문), robust = 분위수 sigma (튀는 표본에 강함)")
+    ap.add_argument("--sigma-qc", default="drop", choices=["drop", "keep"],
+                    help="sigma 가 Vop 추세에서 벗어난 행을 뺄지 (기본 drop, 논문 audit 규칙)")
+    ap.add_argument("--sigma-tol", type=float, default=0.08,
+                    help="추세 이탈 기준 (상대값, 기본 0.08 = 8%%)")
     ap.add_argument("--tag", default="", help="결과 폴더 이름 뒤에 붙일 이름 (예: all)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--threads", default="4", help="CPU 스레드 수 (기본 4)")

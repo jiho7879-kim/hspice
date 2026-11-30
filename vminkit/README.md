@@ -103,6 +103,12 @@ python vminkit/02_train.py --config ... --holdout 0 --tag all                   
   (8500행 1.2 GB). 메모리가 모자라 Killed 가 나면 `--fit-rows` 를 줄인다.
 - 논문 코드와 다른 점: 논문은 gpytorch float32 잡음 하한(분산 1e-4) 때문에 mu 의 MC 잡음(약 0.2 mV)이
   10 mV 로 올려져 학습됐다. 여기서는 출력 표준화 + float64 로 실제 MC 잡음이 그대로 들어간다.
+- sigma 데이터 검사 (논문 `python/src/final_data.py` 의 audit 규칙을 자동화): 같은 조건의 Vop 곡선에서
+  sigma 가 추세를 8 % 넘게 벗어난 칸은 학습에서 뺀다 (`sigma_dropped.csv`). 끄려면 `--sigma-qc keep`,
+  기준은 `--sigma-tol 0.08`. sigma 가 1 % 틀리면 Vmin 이 수 mV 틀리므로 손상된 칸 몇 개가 Vmin RMSE 를 크게 키운다.
+- `--sigma robust`: 표준편차 대신 분위수 sigma ((P84 - P16) / 2) 로 학습한다. MC 표본 중 튀는 값이 있으면
+  표준편차가 부풀기 때문. 01_extract 를 다시 돌려야 `sigma_robust_mV` 열이 생긴다
+  (`qc_<mode>.md` 의 "표준편차/분위수 sigma" 가 1.00 에서 멀면 이 옵션을 쓴다).
 - `--exclude`: `deck` 열이 있는 csv(예: `qc_issues_read.csv` 를 골라 저장한 것) 또는 한 줄에 덱 하나인 txt.
 - 출력 (`work/<노드>/02_train/<mode>/`): `model.pkl`, `meta.json`, `split.csv`, `train.md`.
 
@@ -112,6 +118,8 @@ python vminkit/02_train.py --config ... --holdout 0 --tag all                   
 python vminkit/03_evaluate.py --config vminkit/configs/my_node.json --mode read
 ```
 
+- `eval.md` 의 "Vmin 오차가 어디서 오는가": mu 만 / sigma 만 예측값으로 바꿨을 때의 Vmin RMSE, Vop별 sigma
+  상대오차, Vmin 오차가 가장 큰 조건 10개의 Vop별 sigma·mu (데이터 문제인지 모델 문제인지 구분용).
 - hold-out 조건으로 mu / sigma RMSE·R², Vmin RMSE (|오차| P50 / P90 / 최대, Vmin ≤ 0.7 V 구간,
   wl_ratio = 1 / < 1 따로)를 계산한다. 논문 v_b_forward.py 와 같은 Vmin 규칙 (censored 조건 제외).
 - 출력 (`work/<노드>/03_evaluate/<mode>/`): `eval.md`, `eval.json`, `parity.png`, `holdout_vmin.csv`,

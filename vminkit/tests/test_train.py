@@ -51,7 +51,7 @@ def make_dataset(n_cond, rng):
             rows.append(dict(cond_id=cid, deck=f"d{cid}_{v}", **c, vop=v, temp=125,
                              mu_mV=mu + rng.normal(0, sg / np.sqrt(n)),
                              sigma_mV=sg * (1 + rng.normal(0, 1 / np.sqrt(2 * n))),
-                             median_mV=mu, n_mc=n, n_nan=0, sim_dir="x", result_file="x"))
+                             median_mV=mu, sigma_robust_mV=sg, n_outlier=0, skew=0.0, n_mc=n, n_nan=0, sim_dir="x", result_file="x"))
     return pd.DataFrame(rows)
 
 
@@ -66,6 +66,10 @@ def main():
         cp.write_text(json.dumps(cfg))
         (tmp / "work" / "01_extract").mkdir(parents=True)
         df = make_dataset(160, rng)
+        # 손상된 sigma 칸 8개 (튀는 MC 표본 흉내): 02_train 이 추세 검사로 빼야 한다
+        bad_idx = rng.choice(np.where(~df["cond_id"].isin([3]))[0], size=8, replace=False)
+        bad_idx = bad_idx[np.unique(df.loc[bad_idx, "cond_id"], return_index=True)[1]]
+        df.loc[bad_idx, "sigma_mV"] *= 1.6
         df.to_csv(tmp / "work" / "01_extract" / "dataset_read.csv", index=False)
         (tmp / "ex.csv").write_text("deck\nd3_0.4\nd3_0.5\n")
 
@@ -73,7 +77,10 @@ def main():
         out = tmp / "work" / "02_train" / "read"
         meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
         assert meta["axes"] == MODEL_AXES + ["vop"]
-        assert meta["n_rows"] == 798 and meta["n_holdout"] in (118, 120), (meta["n_rows"], meta["n_holdout"])
+        dropped = pd.read_csv(out / "sigma_dropped.csv")
+        assert set(dropped["deck"]) == set(df.loc[bad_idx, "deck"]), (sorted(dropped["deck"]), sorted(df.loc[bad_idx, "deck"]))
+        df = df.drop(index=bad_idx)
+        assert meta["n_rows"] == 798 - len(bad_idx) and meta["n_holdout"] in range(110, 121), (meta["n_rows"], meta["n_holdout"])
         split = pd.read_csv(out / "split.csv")
         assert split.groupby("cond_id")["split"].nunique().max() == 1   # 조건이 양쪽에 걸치지 않음
 

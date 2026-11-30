@@ -93,11 +93,12 @@ def extract_mode(cfg: Dict[str, Any], name: str, out_dir: Path,
             samples[r["deck"]] = s
 
     df = pd.DataFrame(results)
-    for c in (["mu", "sigma", "median", "n_mc", "n_nan", "result_file", "frac_below_floor"]
+    for c in (["mu", "sigma", "median", "sigma_robust", "n_outlier", "skew", "n_mc", "n_nan",
+               "result_file", "frac_below_floor"]
               + AXES + ["vop", "temp"]):
         if c not in df.columns:
             df[c] = np.nan
-    for c in ("mu", "sigma", "median"):
+    for c in ("mu", "sigma", "median", "sigma_robust"):
         df[c] = df[c] * vscale
 
     # 조건 id: 9D 값이 같으면 같은 조건 (Vop 만 다름)
@@ -108,9 +109,10 @@ def extract_mode(cfg: Dict[str, Any], name: str, out_dir: Path,
         df.loc[ok_axes, "cond_id"] = inv.ravel()
 
     issues += qc_checks(df, m)
-    df = df.rename(columns={"mu": "mu_mV", "sigma": "sigma_mV", "median": "median_mV"})
+    df = df.rename(columns={"mu": "mu_mV", "sigma": "sigma_mV", "median": "median_mV",
+                            "sigma_robust": "sigma_robust_mV"})
     cols = (["cond_id", "deck"] + AXES + ["vop", "temp", "mu_mV", "sigma_mV", "median_mV",
-            "n_mc", "n_nan", "sim_dir", "result_file"])
+            "sigma_robust_mV", "n_outlier", "skew", "n_mc", "n_nan", "sim_dir", "result_file"])
     if floor is not None:
         cols.insert(cols.index("n_mc"), "frac_below_floor")
     df = df[cols].sort_values(["cond_id", "vop", "deck"]).reset_index(drop=True)
@@ -178,6 +180,17 @@ def qc_checks(df, m: Dict[str, Any]) -> List[Dict[str, Any]]:
                 add(r, "non_monotonic_vop",
                     f"cond {cid}: Vop {g['vop'].iloc[i - 1]}→{r['vop']} 에서 mu "
                     f"{mu[i - 1]:.2f}→{mu[i]:.2f} mV 감소")
+    # sigma: 꼬리에 튀는 표본 (표준편차가 분위수 sigma 보다 눈에 띄게 큼)
+    for _, r in good[(good["n_outlier"] > 0) | (good["sigma"] > 1.15 * good["sigma_robust"])].iterrows():
+        add(r, "sigma_outlier_samples",
+            f"6σ 밖 표본 {int(r['n_outlier'])}개, 표준편차/분위수 sigma = {r['sigma'] / r['sigma_robust']:.2f}")
+    # sigma 는 Vop 에 따라 매끈해야 한다 (논문 2026-08-30 audit). 벗어난 칸은 02_train 이 기본으로 뺀다.
+    from core.sigma_qc import flag_sigma
+    g2 = good[good["cond_id"] >= 0]
+    bad, pred = flag_sigma(g2, col="sigma")
+    for (_, r), p in zip(g2[bad].iterrows(), pred[bad]):
+        add(r, "sigma_off_trend",
+            f"cond {r['cond_id']} Vop {r['vop']}: sigma {r['sigma']:.2f}, 다른 Vop 추세로는 {p:.2f}")
     return out
 
 
@@ -230,13 +243,17 @@ def write_report(df, iss, name: str, m: Dict[str, Any], cfg: Dict[str, Any], pat
         "",
         "## Vop별 요약 (mV)",
         "",
-        "| Vop (V) | 행 | mu 평균 | mu 최소 | sigma 평균 | z 최소 |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Vop (V) | 행 | mu 평균 | mu 최소 | sigma 평균 | sigma 최소~최대 | 표준편차/분위수 sigma (P50 / 최대) | |skew| P90 | z 최소 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for v, g in good.groupby("vop"):
         z = g["mu_mV"] / g["sigma_mV"]
+        ratio = g["sigma_mV"] / g["sigma_robust_mV"]
         lines.append(f"| {v:g} | {len(g)} | {g['mu_mV'].mean():.2f} | {g['mu_mV'].min():.2f} | "
-                     f"{g['sigma_mV'].mean():.2f} | {z.min():.2f} |")
+                     f"{g['sigma_mV'].mean():.2f} | {g['sigma_mV'].min():.2f}~{g['sigma_mV'].max():.2f} | "
+                     f"{ratio.median():.3f} / {ratio.max():.2f} | {g['skew'].abs().quantile(0.9):.2f} | {z.min():.2f} |")
+    lines += ["", "정규분포라면 표준편차/분위수 sigma 는 1.00 근처, skew 는 0 근처다. 크게 벗어나면 꼬리에 튀는 "
+              "표본이 있거나 분포가 한쪽으로 쏠린 것이라 sigma 가 흔들린다."]
     lines += ["", "## 문제 목록", ""]
     if len(iss) == 0:
         lines.append("문제 없음.")

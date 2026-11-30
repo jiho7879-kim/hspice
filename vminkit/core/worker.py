@@ -86,7 +86,13 @@ def process_deck(job: Tuple[str, str, Dict[str, Any], str, bool, Optional[float]
         return out
     out["mu"] = float(np.mean(vals))
     out["sigma"] = float(np.std(vals, ddof=1))
-    out["median"] = float(np.median(vals))
+    q16, med, q84 = np.percentile(vals, [15.8655, 50.0, 84.1345])
+    out["median"] = float(med)
+    # 꼬리에 튀는 표본이 있어도 흔들리지 않는 sigma (정규분포면 표준편차와 같다)
+    out["sigma_robust"] = float((q84 - q16) / 2)
+    if out["sigma_robust"] > 0:
+        out["n_outlier"] = int(np.sum(np.abs(vals - med) > 6 * out["sigma_robust"]))
+        out["skew"] = float(np.mean(((vals - out["mu"]) / out["sigma"]) ** 3)) if out["sigma"] > 0 else 0.0
     out["n_mc"] = int(len(vals))
     if floor is not None:
         out["frac_below_floor"] = float(np.mean(vals <= floor))
