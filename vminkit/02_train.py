@@ -1,22 +1,22 @@
 """2단계: 학습 데이터셋 → GP 모델 (논문 manuscript/code/v_b_forward.py 와 같은 방식).
 
     python vminkit/02_train.py --config vminkit/configs/my_node.json
-    python vminkit/02_train.py --config ... --mode read --device cuda
+    python vminkit/02_train.py --config ... --mode read --fit-rows 4000
     python vminkit/02_train.py --config ... --exclude my_excluded_decks.csv
     python vminkit/02_train.py --config ... --holdout 0 --tag all     # 평가 끝난 뒤 전체 데이터로
 
 입력: work_dir/01_extract/dataset_<mode>.csv
 모델: 입력 = 10축(cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk, wl_ratio) + Vop
-      출력 = mu, sigma (V). mu 는 ExactGP, sigma 는 log sigma ExactGP, 둘 다 Matern 5/2 + ARD.
-      MC 잡음(sigma/√N, sigma/√(2N))을 고정 잡음으로 반영. Adam lr 0.1, 150 iter.
-      (논문과 다른 점: float64 + 출력 표준화라 MC 잡음이 gpytorch 하한(10 mV)으로 올려지지 않음)
+      출력 = mu, sigma (V). mu 는 GP, sigma 는 log sigma GP, 둘 다 Matern 5/2 + ARD (scikit-learn, CPU).
+      MC 잡음(sigma/√N, sigma/√(2N))을 고정 잡음으로 반영하고, 추가 잡음은 학습.
+      하이퍼파라미터는 train 행 일부(--fit-rows, 기본 3000)로 L-BFGS 로 찾고, 최종 모델은 train 전체 exact GP.
 분할: 조건 단위 hold-out 15 %, seed 42 (같은 조건의 Vop 들은 한쪽에만).
 
 출력 (work_dir/02_train/<mode>[_<tag>]/):
-  model.pt        모델 bundle (03_evaluate, 04_studio 가 읽음)
+  model.pkl       모델 bundle (03_evaluate, 04_studio 가 읽음)
   meta.json       축, 범위, 데이터 해시, 분할, 학습 설정, lengthscale
   split.csv       조건별 train / holdout
-  train.md        사람이 보는 요약 (loss 곡선 그림 train_loss.png)
+  train.md        사람이 보는 요약
 
 다음 단계는 자동으로 실행하지 않는다. 03_evaluate.py 로 hold-out 정확도를 확인한다.
 """
@@ -79,12 +79,12 @@ def load_dataset(cfg: Dict[str, Any], mode: str, exclude: Optional[str]):
 
 def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     import pandas as pd
-    import torch
-    from core.gp import Surrogate, grouped_split, pick_device
+    import sklearn
+    from core.gp import MODEL_FILE, Surrogate, grouped_split
 
     out_dir = Path(cfg["work_dir"]) / STEP_DIR / (mode + (f"_{a.tag}" if a.tag else ""))
-    if (out_dir / "model.pt").exists() and not a.force:
-        raise SystemExit(f"{out_dir}/model.pt 가 이미 있습니다. 덮어쓰려면 --force (또는 --tag 로 다른 이름)")
+    if (out_dir / MODEL_FILE).exists() and not a.force:
+        raise SystemExit(f"{out_dir}/{MODEL_FILE} 가 이미 있습니다. 덮어쓰려면 --force (또는 --tag 로 다른 이름)")
     out_dir.mkdir(parents=True, exist_ok=True)
     log_f = open(out_dir / "train_log.txt", "w", encoding="utf-8")
 
@@ -93,12 +93,9 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         log_f.write(msg + "\n")
         log_f.flush()
 
-    device = pick_device(a.device)
-    torch.manual_seed(a.seed)
     df, n_raw, notes, ds_path, digest = load_dataset(cfg, mode, a.exclude)
     m = cfg["modes"][mode]
-    log(f"[{mode}] {m['metric']}  데이터 {len(df)}/{n_raw}행, 조건 {df['cond_id'].nunique()}개, "
-        f"device={device}" + (f" ({torch.cuda.get_device_name(0)})" if device.startswith("cuda") else ""))
+    log(f"[{mode}] {m['metric']}  데이터 {len(df)}/{n_raw}행, 조건 {df['cond_id'].nunique()}개")
     for n in notes:
         log(f"  - {n}")
 
@@ -114,26 +111,21 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     log(f"  분할: train {tr.sum()}행 ({len(np.unique(groups[tr]))}조건) / "
         f"hold-out {test.sum()}행 ({len(np.unique(groups[test]))}조건), seed {a.seed}")
     if tr.sum() > 15000:
-        log(f"  [주의] exact GP 학습 행이 {tr.sum()}개라 메모리·시간이 많이 듭니다 (GPU 권장)")
+        log(f"  [주의] exact GP 학습 행이 {tr.sum()}개라 메모리가 많이 듭니다 (행렬 하나 {tr.sum() ** 2 * 8 / 1e9:.1f} GB)")
 
     const = [c for c, s in zip(cols, X[tr].std(axis=0)) if s == 0]
     if const:
         log(f"  상수 축 (모델에 영향 없음): {const}")
 
-    surr = Surrogate(device)
+    surr = Surrogate()
     t0 = time.time()
-    hist = surr.fit(X[tr], y[tr], y_noise[tr], n_iter=a.n_iter, lr=a.lr, log=log)
+    hist = surr.fit(X[tr], y[tr], y_noise[tr], fit_rows=a.fit_rows, restarts=a.restarts,
+                    seed=a.seed, log=log)
     dt = time.time() - t0
     log(f"  학습 완료 {dt:.0f}s")
-    clamp = surr.clamped_fraction()
-    if max(clamp.values()) > 0:
-        notes.append(f"[주의] MC 잡음 일부가 gpytorch 하한에 걸림: mu {clamp['mu']:.1%}, "
-                     f"sigma {clamp['sigma']:.1%}")
-        log(f"  {notes[-1]}")
-    else:
-        log("  MC 잡음: 하한에 걸린 점 없음 (실제 잡음 그대로 학습)")
     noise_mu = surr.noise_sd_physical() * 1e3
-    extra_mu = float(np.sqrt(surr.mu_gp.likelihood.second_noise.item()) * surr.t_std[0] * 1e3)
+    extra_mu, extra_sg = surr.extra_noise_sd()
+    extra_mu *= 1e3
 
     ls_mu, ls_sg = surr.lengthscales("mu"), surr.lengthscales("sigma")
     meta = {
@@ -146,57 +138,41 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "z_target": cfg["z_target"], "yield_target": cfg["yield_target"],
         "dataset": str(ds_path.resolve()), "dataset_sha256_16": digest,
         "n_rows": int(len(df)), "n_train": int(tr.sum()), "n_holdout": int(test.sum()),
-        "holdout": a.holdout, "seed": a.seed, "n_iter": a.n_iter, "lr": a.lr,
-        "exclude": a.exclude, "notes": notes, "device": device, "train_seconds": round(dt, 1),
-        "final_loss": {k: v[-1] for k, v in hist.items()},
+        "holdout": a.holdout, "seed": a.seed, "fit_rows": a.fit_rows, "restarts": a.restarts,
+        "exclude": a.exclude, "notes": notes, "backend": "sklearn", "train_seconds": round(dt, 1),
+        "log_marginal_likelihood": {k: v[-1] for k, v in hist.items()},
         "noise": {"mu_mc_sd_mV_median": float(np.median(noise_mu)),
                   "mu_extra_noise_sd_mV": extra_mu,
-                  "sigma_extra_noise_sd_log": float(np.sqrt(surr.sigma_gp.likelihood.second_noise.item())
-                                                    * surr.t_std[1]),
-                  "clamped_fraction": clamp, "dtype": "float64", "targets": "standardized"},
+                  "sigma_extra_noise_sd_log": extra_sg,
+                  "dtype": "float64", "targets": "standardized"},
         "lengthscale_mu": dict(zip(cols, map(float, ls_mu))),
         "lengthscale_sigma": dict(zip(cols, map(float, ls_sg))),
-        "versions": {"python": platform.python_version(), "torch": torch.__version__,
-                     "gpytorch": __import__("gpytorch").__version__, "numpy": np.__version__},
+        "versions": {"python": platform.python_version(), "sklearn": sklearn.__version__,
+                     "numpy": np.__version__},
         "created": time.strftime("%Y-%m-%d %H:%M:%S"), "config": cfg["_path"],
     }
-    surr.save(out_dir / "model.pt", meta)
+    surr.save(out_dir / MODEL_FILE, meta)
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     pd.DataFrame({"cond_id": groups, "deck": df["deck"].to_numpy(),
                   "split": np.where(test, "holdout", "train")}).to_csv(out_dir / "split.csv", index=False)
-    plot_loss(hist, out_dir / "train_loss.png")
     write_report(meta, cols, out_dir)
-    log(f"[{mode}] → {out_dir}/model.pt")
+    log(f"[{mode}] → {out_dir}/{MODEL_FILE}")
     log_f.close()
-
-
-def plot_loss(hist, path: Path) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    fig, ax = plt.subplots(1, 2, figsize=(9, 3.2))
-    for a_, (k, v) in zip(ax, hist.items()):
-        a_.plot(v)
-        a_.set_title(f"{k} GP: -MLL")
-        a_.set_xlabel("iter")
-    fig.tight_layout()
-    fig.savefig(path, dpi=110)
-    plt.close(fig)
 
 
 def write_report(meta: Dict[str, Any], cols: List[str], out_dir: Path) -> None:
     lines = [
         f"# 02_train · {meta['node']} · {meta['mode']} ({meta['metric']})",
         "",
-        f"- 생성: {meta['created']}, device {meta['device']}, 학습 {meta['train_seconds']} s",
+        f"- 생성: {meta['created']}, scikit-learn {meta['versions']['sklearn']} (CPU), 학습 {meta['train_seconds']} s",
         f"- 데이터: `{meta['dataset']}` (sha256 {meta['dataset_sha256_16']})",
         f"- 행: 전체 {meta['n_rows']}, train {meta['n_train']}, hold-out {meta['n_holdout']} "
         f"(조건 단위 {meta['holdout']:.0%}, seed {meta['seed']})",
-        f"- 학습: Adam lr {meta['lr']}, {meta['n_iter']} iter, 마지막 loss mu {meta['final_loss']['mu']:.4f} "
-        f"/ sigma {meta['final_loss']['sigma']:.4f} (`train_loss.png`)",
+        f"- 학습: 하이퍼파라미터 L-BFGS (train 중 {meta['fit_rows']}행, 재시작 {meta['restarts']}회), "
+        f"최종 모델 train 전체 exact GP. log marginal likelihood mu "
+        f"{meta['log_marginal_likelihood']['mu']:.1f} / sigma {meta['log_marginal_likelihood']['sigma']:.1f}",
         f"- MC 잡음 (mu): 고정 {meta['noise']['mu_mc_sd_mV_median']:.3f} mV (중앙값) + 학습된 추가 잡음 "
-        f"{meta['noise']['mu_extra_noise_sd_mV']:.3f} mV, 하한에 걸린 비율 {meta['noise']['clamped_fraction']}",
+        f"{meta['noise']['mu_extra_noise_sd_mV']:.3f} mV",
     ] + [f"- {n}" for n in meta["notes"]] + [
         "",
         "## 축별 범위와 lengthscale (표준화된 축 기준, 작을수록 그 축에 민감)",
@@ -208,7 +184,6 @@ def write_report(meta: Dict[str, Any], cols: List[str], out_dir: Path) -> None:
         "",
         "## 다음 단계",
         "",
-        "loss 가 수렴했는지 (`train_loss.png` 끝부분이 평평한지) 보고,",
         f"`python vminkit/03_evaluate.py --config <설정> --mode {meta['mode']}` 로 hold-out 정확도를 확인한다.",
     ]
     if meta["constant_axes"]:
@@ -220,9 +195,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="2단계: 데이터셋 → GP 모델")
     ap.add_argument("--config", required=True)
     ap.add_argument("--mode", default="all", help="read / write / all")
-    ap.add_argument("--device", default="auto", help="auto / cpu / cuda / cuda:1 ...")
-    ap.add_argument("--n-iter", type=int, default=150)
-    ap.add_argument("--lr", type=float, default=0.1)
+    ap.add_argument("--fit-rows", type=int, default=3000,
+                    help="하이퍼파라미터 학습에 쓸 train 행 수 (메모리 ≈ 행² x 12 x 8 byte; 3000 이면 약 0.9 GB)")
+    ap.add_argument("--restarts", type=int, default=1, help="L-BFGS 재시작 횟수 (0 = 한 번만)")
     ap.add_argument("--holdout", type=float, default=0.15, help="조건 단위 hold-out 비율 (0 = 전체 학습)")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--exclude", default=None,

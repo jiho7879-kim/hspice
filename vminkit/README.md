@@ -89,20 +89,21 @@ QC 는 문제를 표시만 하고 자동으로 고치지 않는다. 이미 결�
 
 ```bash
 python vminkit/02_train.py --config vminkit/configs/my_node.json                 # read, write 둘 다
-python vminkit/02_train.py --config ... --mode read --device cuda
+python vminkit/02_train.py --config ... --mode read --fit-rows 4000
 python vminkit/02_train.py --config ... --exclude bad_decks.csv                  # QC 에서 뺄 덱
 python vminkit/02_train.py --config ... --holdout 0 --tag all                    # 평가 끝난 뒤 전체로
 ```
 
-- 논문(`manuscript/code/v_b_forward.py`)과 같은 모델: 입력 10축 + Vop, mu 는 ExactGP, sigma 는 log sigma
-  ExactGP (둘 다 Matern 5/2 + ARD), MC 잡음(sigma/√N, sigma/√(2N)) 반영, Adam lr 0.1, 150 iter,
+- 논문(`manuscript/code/v_b_forward.py`)과 같은 모델 구조: 입력 10축 + Vop, mu 는 GP, sigma 는 log sigma
+  GP (둘 다 Matern 5/2 + ARD), MC 잡음(sigma/√N, sigma/√(2N))은 고정 잡음 + 추가 잡음은 학습,
   조건 단위 hold-out 15 % (seed 42).
-- 논문 코드와 다른 점 하나: 논문은 float32 + V 단위로 학습해서 gpytorch 잡음 하한(분산 1e-4) 때문에
-  mu 의 MC 잡음(약 0.2 mV)이 10 mV 로 올려져 학습됐다. 여기서는 float64 + 출력 표준화로 실제 MC 잡음이
-  그대로 들어간다 (`train.md` 에 하한에 걸린 비율이 0 인지 표시).
-- GPU 가 있으면 자동으로 쓴다 (`--device auto`). 없으면 CPU.
+- scikit-learn 으로 CPU 에서 돈다 (torch / GPU 불필요). 하이퍼파라미터는 train 행 중 `--fit-rows`(기본 3000)
+  행으로 L-BFGS 로 찾고, 그 값으로 train 전체를 넣은 exact GP 를 최종 모델로 만든다.
+  `--fit-rows` 를 키우면 더 정확하지만 메모리가 행² 에 비례해 는다 (3000 행 약 0.9 GB).
+- 논문 코드와 다른 점: 논문은 gpytorch float32 잡음 하한(분산 1e-4) 때문에 mu 의 MC 잡음(약 0.2 mV)이
+  10 mV 로 올려져 학습됐다. 여기서는 출력 표준화 + float64 로 실제 MC 잡음이 그대로 들어간다.
 - `--exclude`: `deck` 열이 있는 csv(예: `qc_issues_read.csv` 를 골라 저장한 것) 또는 한 줄에 덱 하나인 txt.
-- 출력 (`work/<노드>/02_train/<mode>/`): `model.pt`, `meta.json`, `split.csv`, `train.md`, `train_loss.png`.
+- 출력 (`work/<노드>/02_train/<mode>/`): `model.pkl`, `meta.json`, `split.csv`, `train.md`.
 
 ## 3단계: 평가
 

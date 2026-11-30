@@ -3,7 +3,7 @@
     python vminkit/03_evaluate.py --config vminkit/configs/my_node.json
     python vminkit/03_evaluate.py --config ... --mode read --tag all
 
-입력: work_dir/02_train/<mode>[_<tag>]/ (model.pt, split.csv) + 학습에 쓴 dataset csv
+입력: work_dir/02_train/<mode>[_<tag>]/ (model.pkl, split.csv) + 학습에 쓴 dataset csv
 지표:
   - mu / sigma: hold-out 행의 RMSE (mV), R²
   - Vmin: hold-out 조건마다 실측 z = mu/sigma 와 예측 z 로 각각 Vmin 을 구해 비교
@@ -42,20 +42,19 @@ def rmse_r2(pred: np.ndarray, true: np.ndarray):
 
 def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     import pandas as pd
-    from core.gp import Surrogate, pick_device
+    from core.gp import MODEL_FILE, Surrogate
     from core.vmin import vmin_from_z
 
     name = mode + (f"_{a.tag}" if a.tag else "")
     mdir = Path(cfg["work_dir"]) / "02_train" / name
-    if not (mdir / "model.pt").exists():
-        raise SystemExit(f"{mdir}/model.pt 가 없습니다. 02_train.py 를 먼저 실행하세요.")
+    if not (mdir / MODEL_FILE).exists():
+        raise SystemExit(f"{mdir}/{MODEL_FILE} 가 없습니다. 02_train.py 를 먼저 실행하세요.")
     out_dir = Path(cfg["work_dir"]) / STEP_DIR / name
     if (out_dir / "eval.json").exists() and not a.force:
         raise SystemExit(f"{out_dir}/eval.json 이 이미 있습니다. 덮어쓰려면 --force")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    device = pick_device(a.device)
-    surr, meta = Surrogate.load(mdir / "model.pt", device)
+    surr, meta = Surrogate.load(mdir / MODEL_FILE)
     ds = Path(meta["dataset"])
     if not ds.exists():
         raise SystemExit(f"학습에 쓴 데이터셋이 없습니다: {ds}")
@@ -105,7 +104,7 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     assist = scored & ~(np.abs(vm["wl_ratio"] - 1) < 1e-9)
     res = {
         "node": cfg["node"], "mode": mode, "tag": a.tag, "metric": meta["metric"],
-        "model": str(mdir / "model.pt"), "z_target": zt,
+        "model": str(mdir / MODEL_FILE), "z_target": zt,
         "n_holdout_rows": int(len(ho)), "n_holdout_conditions": int(ho["cond_id"].nunique()),
         "mu_rmse_mV": mu_rmse, "mu_r2": mu_r2, "sigma_rmse_mV": sg_rmse, "sigma_r2": sg_r2,
         "vmin_rmse_mV": r(err),
@@ -201,7 +200,6 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--config", required=True)
     ap.add_argument("--mode", default="all")
     ap.add_argument("--tag", default="")
-    ap.add_argument("--device", default="auto")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args(argv)
     try:

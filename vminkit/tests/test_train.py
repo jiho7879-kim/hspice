@@ -69,7 +69,7 @@ def main():
         df.to_csv(tmp / "work" / "01_extract" / "dataset_read.csv", index=False)
         (tmp / "ex.csv").write_text("deck\nd3_0.4\nd3_0.5\n")
 
-        train.main(["--config", str(cp), "--mode", "read", "--n-iter", "150", "--exclude", str(tmp / "ex.csv")])
+        train.main(["--config", str(cp), "--mode", "read", "--exclude", str(tmp / "ex.csv")])
         out = tmp / "work" / "02_train" / "read"
         meta = json.loads((out / "meta.json").read_text(encoding="utf-8"))
         assert meta["axes"] == MODEL_AXES + ["vop"]
@@ -77,7 +77,7 @@ def main():
         split = pd.read_csv(out / "split.csv")
         assert split.groupby("cond_id")["split"].nunique().max() == 1   # 조건이 양쪽에 걸치지 않음
 
-        surr, meta2 = Surrogate.load(out / "model.pt")
+        surr, meta2 = Surrogate.load(out / "model.pkl")
         assert meta2["dataset_sha256_16"] == meta["dataset_sha256_16"]
         ho = df[df["cond_id"].isin(split[split["split"] == "holdout"]["cond_id"])]
         X = ho[MODEL_AXES + ["vop"]].to_numpy(float)
@@ -88,7 +88,7 @@ def main():
               f"sigma {err_sg:.3f} mV")
         assert err_mu < 3.0 and err_sg < 0.5, (err_mu, err_sg)
         assert meta["lengthscale_mu"]["wl_ratio"] < meta["lengthscale_mu"]["m_sk"]  # wl_ratio 가 영향 있는 축
-        assert (out / "train.md").exists() and (out / "train_loss.png").exists()
+        assert (out / "train.md").exists()
 
         try:
             train.main(["--config", str(cp), "--mode", "read"])
