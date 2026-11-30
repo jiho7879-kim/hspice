@@ -97,9 +97,10 @@ python vminkit/02_train.py --config ... --holdout 0 --tag all                   
 - 논문(`manuscript/code/v_b_forward.py`)과 같은 모델 구조: 입력 10축 + Vop, mu 는 GP, sigma 는 log sigma
   GP (둘 다 Matern 5/2 + ARD), MC 잡음(sigma/√N, sigma/√(2N))은 고정 잡음 + 추가 잡음은 학습,
   조건 단위 hold-out 15 % (seed 42).
-- scikit-learn 으로 CPU 에서 돈다 (torch / GPU 불필요). 하이퍼파라미터는 train 행 중 `--fit-rows`(기본 3000)
-  행으로 L-BFGS 로 찾고, 그 값으로 train 전체를 넣은 exact GP 를 최종 모델로 만든다.
-  `--fit-rows` 를 키우면 더 정확하지만 메모리가 행² 에 비례해 는다 (3000 행 약 0.9 GB).
+- numpy + scipy 만으로 CPU 에서 돈다 (torch, scikit-learn, GPU 불필요). 하이퍼파라미터는 train 행 중
+  `--fit-rows`(기본 3000) 행으로 L-BFGS 로 찾고, 그 값으로 train 전체를 넣은 exact GP 를 최종 모델로 만든다.
+  메모리: 하이퍼파라미터 단계 약 7 x fit_rows² x 8 byte (3000행 0.5 GB), 최종 모델 출력 2개 x N² x 8 byte
+  (8500행 1.2 GB). 메모리가 모자라 Killed 가 나면 `--fit-rows` 를 줄인다.
 - 논문 코드와 다른 점: 논문은 gpytorch float32 잡음 하한(분산 1e-4) 때문에 mu 의 MC 잡음(약 0.2 mV)이
   10 mV 로 올려져 학습됐다. 여기서는 출력 표준화 + float64 로 실제 MC 잡음이 그대로 들어간다.
 - `--exclude`: `deck` 열이 있는 csv(예: `qc_issues_read.csv` 를 골라 저장한 것) 또는 한 줄에 덱 하나인 txt.

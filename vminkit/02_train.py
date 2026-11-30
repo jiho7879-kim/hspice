@@ -7,7 +7,7 @@
 
 입력: work_dir/01_extract/dataset_<mode>.csv
 모델: 입력 = 10축(cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk, wl_ratio) + Vop
-      출력 = mu, sigma (V). mu 는 GP, sigma 는 log sigma GP, 둘 다 Matern 5/2 + ARD (scikit-learn, CPU).
+      출력 = mu, sigma (V). mu 는 GP, sigma 는 log sigma GP, 둘 다 Matern 5/2 + ARD (numpy + scipy, CPU).
       MC 잡음(sigma/√N, sigma/√(2N))을 고정 잡음으로 반영하고, 추가 잡음은 학습.
       하이퍼파라미터는 train 행 일부(--fit-rows, 기본 3000)로 L-BFGS 로 찾고, 최종 모델은 train 전체 exact GP.
 분할: 조건 단위 hold-out 15 %, seed 42 (같은 조건의 Vop 들은 한쪽에만).
@@ -79,7 +79,6 @@ def load_dataset(cfg: Dict[str, Any], mode: str, exclude: Optional[str]):
 
 def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     import pandas as pd
-    import sklearn
     from core.gp import MODEL_FILE, Surrogate, grouped_split
 
     out_dir = Path(cfg["work_dir"]) / STEP_DIR / (mode + (f"_{a.tag}" if a.tag else ""))
@@ -139,7 +138,7 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "dataset": str(ds_path.resolve()), "dataset_sha256_16": digest,
         "n_rows": int(len(df)), "n_train": int(tr.sum()), "n_holdout": int(test.sum()),
         "holdout": a.holdout, "seed": a.seed, "fit_rows": a.fit_rows, "restarts": a.restarts,
-        "exclude": a.exclude, "notes": notes, "backend": "sklearn", "train_seconds": round(dt, 1),
+        "exclude": a.exclude, "notes": notes, "backend": "numpy", "train_seconds": round(dt, 1),
         "log_marginal_likelihood": {k: v[-1] for k, v in hist.items()},
         "noise": {"mu_mc_sd_mV_median": float(np.median(noise_mu)),
                   "mu_extra_noise_sd_mV": extra_mu,
@@ -147,7 +146,7 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
                   "dtype": "float64", "targets": "standardized"},
         "lengthscale_mu": dict(zip(cols, map(float, ls_mu))),
         "lengthscale_sigma": dict(zip(cols, map(float, ls_sg))),
-        "versions": {"python": platform.python_version(), "sklearn": sklearn.__version__,
+        "versions": {"python": platform.python_version(), "scipy": __import__("scipy").__version__,
                      "numpy": np.__version__},
         "created": time.strftime("%Y-%m-%d %H:%M:%S"), "config": cfg["_path"],
     }
@@ -164,7 +163,7 @@ def write_report(meta: Dict[str, Any], cols: List[str], out_dir: Path) -> None:
     lines = [
         f"# 02_train · {meta['node']} · {meta['mode']} ({meta['metric']})",
         "",
-        f"- 생성: {meta['created']}, scikit-learn {meta['versions']['sklearn']} (CPU), 학습 {meta['train_seconds']} s",
+        f"- 생성: {meta['created']}, numpy/scipy GP (CPU), 학습 {meta['train_seconds']} s",
         f"- 데이터: `{meta['dataset']}` (sha256 {meta['dataset_sha256_16']})",
         f"- 행: 전체 {meta['n_rows']}, train {meta['n_train']}, hold-out {meta['n_holdout']} "
         f"(조건 단위 {meta['holdout']:.0%}, seed {meta['seed']})",
@@ -196,7 +195,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--config", required=True)
     ap.add_argument("--mode", default="all", help="read / write / all")
     ap.add_argument("--fit-rows", type=int, default=3000,
-                    help="하이퍼파라미터 학습에 쓸 train 행 수 (메모리 ≈ 행² x 12 x 8 byte; 3000 이면 약 0.9 GB)")
+                    help="하이퍼파라미터 학습에 쓸 train 행 수 (메모리 ≈ 행² x 7 x 8 byte; 3000 이면 약 0.5 GB)")
     ap.add_argument("--restarts", type=int, default=1, help="L-BFGS 재시작 횟수 (0 = 한 번만)")
     ap.add_argument("--holdout", type=float, default=0.15, help="조건 단위 hold-out 비율 (0 = 전체 학습)")
     ap.add_argument("--seed", type=int, default=42)
