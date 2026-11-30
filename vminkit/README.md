@@ -67,9 +67,10 @@ python vminkit/01_extract.py --config vminkit/configs/my_node.json --workers 8
 - 덱(`*.in`)의 `.param` 에서 VTMSKEW / VTSLSKEW / MOMSKEW (PG·PD·PU), VOP, `.temp` 를 읽어
   논문 9D 축(cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk)으로 바꾸고, `VWL / VOP` 를 10번째 축
   `wl_ratio` 로 저장한다 (덱에 VWL 이 없으면 1.0).
-- read: `{stem}.mt0` 의 MC 표본에서 mu / sigma / median / n.
-- write: `{stem}*a0*.mt0` 의 `bwrm_1`(left) 과 `{stem}*a1*.mt0` 의 `bwrm_2`(right) 를 MC index 로 맞춰
-  min 을 먼저 취한 뒤 통계를 낸다.
+- read: `{stem}.md0`(.dc 해석 결과)의 `snmr_diagonal` MC 표본에서 mu / sigma / median / n.
+- write: `{stem}.mt0`(.tran 해석 결과)의 `bwrm_min`(= min(bwrm_1, bwrm_2)) MC 표본에서 같은 통계.
+  (a0/a1 두 파일로 나뉜 경우는 `min_left_right` 로 index 를 맞춰 min 을 취한다.)
+- 결과 파일 이름·확장자는 `result.pattern` 으로 바꾼다 (`{stem}` = 덱 이름).
 - 줄바꿈된 `.mt0` 도 읽는다 (`core/primesim.py`, 기존 `python/src/primesim_io.py` 와 같은 코드).
 
 결과 (`work/<노드>/01_extract/`):

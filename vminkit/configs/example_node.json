@@ -135,8 +135,9 @@
       ],
       "result": {
         "type": "single",
-        "pattern": "{stem}.mt0",
-        "measure": "snmr_diagonal"
+        "pattern": "{stem}.md0",
+        "measure": "snmr_diagonal",
+        "_pattern": "read 는 .dc 해석이라 결과가 .md0, write 는 .tran 이라 .mt0"
       },
       "value_unit": "V",
       "snm_floor_mV": 0.0,
