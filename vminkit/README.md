@@ -12,7 +12,7 @@
 | 0. 덱 생성 | `00_gen_decks.py` | 완료 |
 | 1. 데이터 추출 | `01_extract.py` | 완료 |
 | 2. 학습 | `02_train.py` | 완료 |
-| 3. 평가 | `03_evaluate.py` | 예정 |
+| 3. 평가 | `03_evaluate.py` | 완료 |
 | 4. 활용 (GUI) | `04_studio.py` | 예정 |
 
 ## 준비
@@ -97,9 +97,24 @@ python vminkit/02_train.py --config ... --holdout 0 --tag all                   
 - 논문(`manuscript/code/v_b_forward.py`)과 같은 모델: 입력 10축 + Vop, mu 는 ExactGP, sigma 는 log sigma
   ExactGP (둘 다 Matern 5/2 + ARD), MC 잡음(sigma/√N, sigma/√(2N)) 반영, Adam lr 0.1, 150 iter,
   조건 단위 hold-out 15 % (seed 42).
+- 논문 코드와 다른 점 하나: 논문은 float32 + V 단위로 학습해서 gpytorch 잡음 하한(분산 1e-4) 때문에
+  mu 의 MC 잡음(약 0.2 mV)이 10 mV 로 올려져 학습됐다. 여기서는 float64 + 출력 표준화로 실제 MC 잡음이
+  그대로 들어간다 (`train.md` 에 하한에 걸린 비율이 0 인지 표시).
 - GPU 가 있으면 자동으로 쓴다 (`--device auto`). 없으면 CPU.
 - `--exclude`: `deck` 열이 있는 csv(예: `qc_issues_read.csv` 를 골라 저장한 것) 또는 한 줄에 덱 하나인 txt.
 - 출력 (`work/<노드>/02_train/<mode>/`): `model.pt`, `meta.json`, `split.csv`, `train.md`, `train_loss.png`.
+
+## 3단계: 평가
+
+```bash
+python vminkit/03_evaluate.py --config vminkit/configs/my_node.json --mode read
+```
+
+- hold-out 조건으로 mu / sigma RMSE·R², Vmin RMSE (|오차| P50 / P90 / 최대, Vmin ≤ 0.7 V 구간,
+  wl_ratio = 1 / < 1 따로)를 계산한다. 논문 v_b_forward.py 와 같은 Vmin 규칙 (censored 조건 제외).
+- 출력 (`work/<노드>/03_evaluate/<mode>/`): `eval.md`, `eval.json`, `parity.png`, `holdout_vmin.csv`,
+  `holdout_predictions.csv`.
+- 괜찮으면 `02_train.py --holdout 0 --tag all` 로 전체 데이터 모델을 만들어 4단계에서 쓴다.
 
 ## 시험
 

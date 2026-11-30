@@ -20,6 +20,9 @@ sys.path.insert(0, str(ROOT))
 spec = importlib.util.spec_from_file_location("train", ROOT / "02_train.py")
 train = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(train)  # type: ignore[union-attr]
+spec2 = importlib.util.spec_from_file_location("evaluate", ROOT / "03_evaluate.py")
+evaluate = importlib.util.module_from_spec(spec2)
+spec2.loader.exec_module(evaluate)  # type: ignore[union-attr]
 
 from core.axes import MODEL_AXES  # noqa: E402
 from core.gp import Surrogate  # noqa: E402
@@ -58,6 +61,7 @@ def main():
         tmp = Path(t)
         cfg = json.load(open(ROOT / "configs" / "example_node.json", encoding="utf-8"))
         cfg["work_dir"] = str(tmp / "work")
+        cfg["yield_target"] = {"z": 12.0}   # 가짜 데이터에서 Vmin 이 Vop 범위 안에 들어오도록
         cp = tmp / "node.json"
         cp.write_text(json.dumps(cfg))
         (tmp / "work" / "01_extract").mkdir(parents=True)
@@ -92,6 +96,13 @@ def main():
         except SystemExit as e:
             assert "--force" in str(e)
         print((out / "train.md").read_text(encoding="utf-8"))
+
+        evaluate.main(["--config", str(cp), "--mode", "read"])
+        ev = json.loads((tmp / "work" / "03_evaluate" / "read" / "eval.json").read_text(encoding="utf-8"))
+        assert ev["vmin_conditions_scored"] >= 10, ev
+        assert ev["vmin_rmse_mV"] < 10, ev["vmin_rmse_mV"]
+        assert abs(ev["mu_rmse_mV"] - err_mu) < 0.3  # 제외한 덱 2개만큼 hold-out 행이 다름
+        print((tmp / "work" / "03_evaluate" / "read" / "eval.md").read_text(encoding="utf-8"))
     print("OK test_train")
 
 

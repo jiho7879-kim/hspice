@@ -9,6 +9,7 @@
 모델: 입력 = 10축(cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk, wl_ratio) + Vop
       출력 = mu, sigma (V). mu 는 ExactGP, sigma 는 log sigma ExactGP, 둘 다 Matern 5/2 + ARD.
       MC 잡음(sigma/√N, sigma/√(2N))을 고정 잡음으로 반영. Adam lr 0.1, 150 iter.
+      (논문과 다른 점: float64 + 출력 표준화라 MC 잡음이 gpytorch 하한(10 mV)으로 올려지지 않음)
 분할: 조건 단위 hold-out 15 %, seed 42 (같은 조건의 Vop 들은 한쪽에만).
 
 출력 (work_dir/02_train/<mode>[_<tag>]/):
@@ -115,23 +116,24 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     if tr.sum() > 15000:
         log(f"  [주의] exact GP 학습 행이 {tr.sum()}개라 메모리·시간이 많이 듭니다 (GPU 권장)")
 
-    # gpytorch(float32)는 고정 잡음 분산을 1e-4 아래로 못 내린다 (= 10 mV). 논문 학습도 같았다.
-    clamp = float(np.mean(y_noise[tr, 0] ** 2 < 1e-4))
-    if clamp > 0:
-        notes.append(f"mu 의 MC 잡음 {clamp:.0%} 가 gpytorch 최소값(분산 1e-4 V², 10 mV)으로 올려짐 "
-                     f"(논문 학습과 같은 동작, 추가 잡음은 학습됨)")
-        log(f"  - {notes[-1]}")
     const = [c for c, s in zip(cols, X[tr].std(axis=0)) if s == 0]
     if const:
         log(f"  상수 축 (모델에 영향 없음): {const}")
 
-    import warnings
-    warnings.filterwarnings("ignore", message="Very small noise values detected")
     surr = Surrogate(device)
     t0 = time.time()
     hist = surr.fit(X[tr], y[tr], y_noise[tr], n_iter=a.n_iter, lr=a.lr, log=log)
     dt = time.time() - t0
     log(f"  학습 완료 {dt:.0f}s")
+    clamp = surr.clamped_fraction()
+    if max(clamp.values()) > 0:
+        notes.append(f"[주의] MC 잡음 일부가 gpytorch 하한에 걸림: mu {clamp['mu']:.1%}, "
+                     f"sigma {clamp['sigma']:.1%}")
+        log(f"  {notes[-1]}")
+    else:
+        log("  MC 잡음: 하한에 걸린 점 없음 (실제 잡음 그대로 학습)")
+    noise_mu = surr.noise_sd_physical() * 1e3
+    extra_mu = float(np.sqrt(surr.mu_gp.likelihood.second_noise.item()) * surr.t_std[0] * 1e3)
 
     ls_mu, ls_sg = surr.lengthscales("mu"), surr.lengthscales("sigma")
     meta = {
@@ -147,6 +149,11 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "holdout": a.holdout, "seed": a.seed, "n_iter": a.n_iter, "lr": a.lr,
         "exclude": a.exclude, "notes": notes, "device": device, "train_seconds": round(dt, 1),
         "final_loss": {k: v[-1] for k, v in hist.items()},
+        "noise": {"mu_mc_sd_mV_median": float(np.median(noise_mu)),
+                  "mu_extra_noise_sd_mV": extra_mu,
+                  "sigma_extra_noise_sd_log": float(np.sqrt(surr.sigma_gp.likelihood.second_noise.item())
+                                                    * surr.t_std[1]),
+                  "clamped_fraction": clamp, "dtype": "float64", "targets": "standardized"},
         "lengthscale_mu": dict(zip(cols, map(float, ls_mu))),
         "lengthscale_sigma": dict(zip(cols, map(float, ls_sg))),
         "versions": {"python": platform.python_version(), "torch": torch.__version__,
@@ -188,6 +195,8 @@ def write_report(meta: Dict[str, Any], cols: List[str], out_dir: Path) -> None:
         f"(조건 단위 {meta['holdout']:.0%}, seed {meta['seed']})",
         f"- 학습: Adam lr {meta['lr']}, {meta['n_iter']} iter, 마지막 loss mu {meta['final_loss']['mu']:.4f} "
         f"/ sigma {meta['final_loss']['sigma']:.4f} (`train_loss.png`)",
+        f"- MC 잡음 (mu): 고정 {meta['noise']['mu_mc_sd_mV_median']:.3f} mV (중앙값) + 학습된 추가 잡음 "
+        f"{meta['noise']['mu_extra_noise_sd_mV']:.3f} mV, 하한에 걸린 비율 {meta['noise']['clamped_fraction']}",
     ] + [f"- {n}" for n in meta["notes"]] + [
         "",
         "## 축별 범위와 lengthscale (표준화된 축 기준, 작을수록 그 축에 민감)",
