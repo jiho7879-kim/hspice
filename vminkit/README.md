@@ -136,8 +136,9 @@ python vminkit/04_studio.py --model work/my_node/02_train/read_all/model.pkl wor
 python vminkit/04_studio.py                                             # 화면에서 모델 열기
 ```
 
-- tkinter(Python 표준) + matplotlib 만 쓴다. 추가 설치 없음. 리눅스 서버에서는 X11 화면(MobaXterm, `ssh -X`, VNC)
-  에서 실행한다. `tkinter` 가 없다는 오류가 나면 OS 패키지(`python38-tkinter` / `python3.8-tk`)가 필요하다.
+- PySide6 + matplotlib. Python 3.8 에서는 `pip install "PySide6<6.7"` (6.6.x 가 3.8 을 지원하는 마지막 버전,
+  리눅스는 glibc 2.28 이상 = RHEL/CentOS 8 이상). 리눅스 서버에서는 X11 화면(MobaXterm, `ssh -X`, VNC)에서 실행한다.
+  `libEGL.so.1` / `libxkbcommon` 등이 없다는 오류는 OS 의 Qt 의존 라이브러리가 빠진 것이다.
 - 축 이름·개수, 학습 범위, Vop, 기본 z 목표는 모델 `meta`(02_train 이 저장)에서 자동으로 온다. 노드나 축이 달라도
   코드를 고칠 필요가 없다. 설정으로 열면 mode 마다 `_all`(전체 데이터 모델)을 기본으로 고른다.
 - 왼쪽: 수율 목표(array Mb + yield → z, 또는 z 직접 입력)와 축별 슬라이더/입력칸. 슬라이더 끝 = 학습 데이터 범위,
@@ -159,7 +160,7 @@ python vminkit/04_studio.py                                             # 화면
 python vminkit/tests/test_gen_decks.py  # 논문 조건과 일치, 덱 생성 → 추출까지 이어지는지
 python vminkit/tests/test_extract.py    # 가짜 PrimeSim 덱 60개로 끝까지 실행
 python vminkit/tests/test_train.py      # 해석식 가짜 데이터로 학습 → 저장 → 불러오기
-python vminkit/tests/test_studio.py     # 가짜 read/write 모델로 Vmin·sweep·map·민감도·일괄 예측 (DISPLAY 있으면 화면도)
+python vminkit/tests/test_studio.py     # 가짜 read/write 모델로 Vmin·sweep·map·민감도·일괄 예측 (PySide6 + 화면 있으면 GUI 도)
 ```
 
 ## 덱 수 줄이기 평가 (선택)
