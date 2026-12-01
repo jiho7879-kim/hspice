@@ -135,3 +135,16 @@ python vminkit/tests/test_gen_decks.py  # 논문 조건과 일치, 덱 생성 �
 python vminkit/tests/test_extract.py    # 가짜 PrimeSim 덱 60개로 끝까지 실행
 python vminkit/tests/test_train.py      # 해석식 가짜 데이터로 학습 → 저장 → 불러오기
 ```
+
+## 덱 수 줄이기 평가 (선택)
+
+```bash
+python vminkit/tools/budget_curve.py --config vminkit/configs/my_node.json --mode read
+```
+
+이미 돌린 덱으로, Vop 당 덱 수를 250 / 500 / 750 / 1000 / 1250 / 1500 / 2000 개로 줄여 가며 같은 hold-out 에서
+mu / sigma / Vmin 오차를 잰다. 덱 수 N 은 `00_gen_decks --limit N` 으로 만들었을 앞쪽 N 개 덱이라
+(`conditions_<mode>.csv` 의 deck_no), 권장 N 을 다음 노드에 그대로 쓸 수 있다.
+권장 기준은 Vmin |오차| P90 이 전체를 쓴 경우보다 max(10 %, 0.5 mV) 이상 나빠지지 않는 가장 작은 N.
+출력: `work/<노드>/02b_budget/<mode>/budget.md`, `budget.csv`, `budget.png`. 크기당 학습 1~3 분.
+논문 read 데이터 (2026-12-01): P90 은 250개 4.29, 500개 4.50, 1000개 2.78, 1500개 2.16, 2000개 2.80 mV.
