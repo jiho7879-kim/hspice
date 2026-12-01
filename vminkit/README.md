@@ -7,6 +7,29 @@
 단계는 자동으로 이어지지 않는다. 각 스크립트가 `work_dir/<단계>/` 에 결과와 리포트를 남기고 멈추면,
 리포트를 보고 다음 스크립트를 직접 실행한다.
 
+## 가장 쉬운 사용법: 통합 메뉴
+
+```bash
+python vminkit/start.py                       # 설정 파일을 고르고, 번호로 단계를 고른다
+python vminkit/start.py --config vminkit/configs/my_node.json
+```
+
+덱 생성 → PrimeSim 시뮬레이션 → 결과 추출 → 학습 → 평가 → corner → 분석 도구 → GUI 를 모두 번호로 실행한다.
+값을 물으면 Enter 가 [기본값]. 실행 전에 실제 명령(python vminkit/...)을 보여 주므로 아래 CLI 를 외울 필요가 없다.
+
+## PrimeSim 배치 실행: 00s_simulate
+
+```bash
+python vminkit/00s_simulate.py --config ... --target decks --dry-run       # 명령만 확인
+python vminkit/00s_simulate.py --config ... --target decks                 # 학습 덱 (corners / corner_mc 도 가능)
+python vminkit/00s_simulate.py --config ... --dir /path/to/decks           # 폴더 직접
+```
+
+덱마다 덱 폴더에서 `primesim_sub -spice -v {version} -short -i {덱.in} -o {덱 이름}` 을 실행한다.
+version 은 `deck_template.values.SPICE_LIB` 의 .lib 에서 `PrimeSim HSPICE:` 줄의 ':' 뒤 (못 찾으면 2024.09-SP1-3).
+결과(.mt0/.md0)가 이미 있는 덱은 건너뛴다 (`--redo` 로 다시). 로그 `work_dir/00s_simulate/run_<시각>.log`.
+명령을 바꾸려면 설정 `"simulate": {"command": "primesim_sub -spice -v {version} -short -i {deck} -o {out}"}`.
+
 | 단계 | 스크립트 | 상태 |
 | --- | --- | --- |
 | 0. 덱 생성 | `00_gen_decks.py` | 완료 |
