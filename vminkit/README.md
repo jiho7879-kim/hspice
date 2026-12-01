@@ -202,8 +202,11 @@ python vminkit/04_studio.py                                             # 화면
     corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).
   - 1축 sweep: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.
-    Worst 기준이면 각 격자점을 TT 로 보고 corner 점을 직접 계산한다 (계산량 × 5).
-    X / Y 범위를 직접 넣을 수 있다 (NFET / PFET Vt shift 축 기본 ±100 mV, 학습 범위 밖은 흐리게 + 점선 = 외삽).
+    map 은 기준(TT / Worst)과 상관없이 각 점 자체의 Vmin 이다. corner box 숫자(그 corner Vtsat 으로 구한
+    cn, pu 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의 색과 같다 (자동 테스트로 5 mV 안 확인).
+    Worst 기준이면 ★ 옆에 TT 값과 worst corner(read FSG / write SFG) 값을 함께 쓴다.
+    색은 Vop 범위(예: 0.4~0.8 V) 고정, 넘는 곳은 조금 더 진한 색. 학습 범위 밖도 외삽값으로 채우고 점선 box 로만 표시.
+    X / Y 범위를 직접 넣을 수 있다 (NFET / PFET Vt shift 축 기본 ±100 mV).
     corners.json 에 TT Vtsat(vtsat_mV) 이 있으면 cn / pu 축을 절대값으로 그린다
     (NFET = (PG+PD)/2 + cn, PFET = |PU| + pu, [Vt 절대값으로 표시] 로 끔).
   - 민감도: 축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin 변화 (tornado).
@@ -213,7 +216,9 @@ python vminkit/04_studio.py                                             # 화면
 - 그림(PNG/PDF/SVG), 곡선·sweep·map CSV, 조건(json) 저장/불러오기가 있다. 계산부는 `core/studio_engine.py`.
 - 모델을 처음 열 때 GP 행렬을 계산한다 (8500행이면 모델당 약 10~30 s, 메모리 약 1.8 GB). 결과를 `model.pkl` 옆
   `studio_cache/`(쓸 수 없으면 `~/.cache/vminkit_studio/`)에 저장해서 다음부터는 모델당 1 s 안팎으로 열린다
-  (디스크: 8500행 모델 하나에 약 1.2 GB). `model.pkl` 을 다시 학습하면 캐시도 자동으로 다시 만든다.
+  (디스크: 8500행 모델 하나에 약 1.2 GB). `model.pkl` 을 다시 학습하면 캐시도 자동으로 다시 만든다
+  (크기·수정 시각·내용 해시 비교). GUI 를 켜 둔 채 `model.pkl`, `correction.pkl`, `corners.json` 이 바뀌어도
+  3초 안팎에 알아채고 그 모델 / corner 를 자동으로 다시 불러온다 (그 뒤 [계산] 을 다시 누름).
   `--no-cache` 로 끌 수 있다.
 
 ## 시험

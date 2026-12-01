@@ -331,7 +331,7 @@ def _load_surrogate(path: Path, cache: bool, log: Callable[[str], None]) -> Tupl
     """Surrogate.load 와 같은 결과. 다만 최종 GP 의 Cholesky 인수(L)와 a = K⁻¹t 를 처음 열 때
     studio_cache/ 에 저장해 두고, 다음부터는 다시 계산하지 않고 읽기만 한다
     (8500행이면 출력당 0.58 GB 파일, 여는 데 1초 안팎).
-    model.pkl 이 바뀌면(크기·수정 시각) 캐시를 다시 만든다."""
+    model.pkl 이 바뀌면(크기·수정 시각·내용 해시) 캐시를 다시 만든다."""
     import pickle
 
     from . import gp as gpmod
@@ -345,9 +345,14 @@ def _load_surrogate(path: Path, cache: bool, log: Callable[[str], None]) -> Tupl
     s.t_mean, s.t_std = np.asarray(st["t_mean"]), np.asarray(st["t_std"])
     s.theta = [np.asarray(t) for t in st["theta"]]
     n = len(s.x_train)
+    import hashlib
     stat = path.stat()
+    h = hashlib.sha1()
+    with open(path, "rb") as f:                 # 내용 해시: 같은 크기·같은 초에 다시 학습해도 캐시를 새로
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
     key = {"v": CACHE_VERSION, "bundle": gpmod.BUNDLE_VERSION, "size": stat.st_size,
-           "mtime": int(stat.st_mtime), "n": n}
+           "mtime": int(stat.st_mtime), "sha1": h.hexdigest(), "n": n}
     cdir = _cache_dir(path) if cache else None
     ok = False
     if cdir is not None and (cdir / "key.json").exists():

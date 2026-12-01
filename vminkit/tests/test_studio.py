@@ -362,6 +362,12 @@ def gui_smoke(found) -> None:
     assert abs(win.cv_map.fig.axes[0].get_xlim()[0] - 205) < 1e-6
     win.corner_sets.pop("*@125")
     assert win.last["map_corner"][0] != "TT"
+    map_labels_match(win)                     # Worst 기준: box 숫자 = 그 점의 색
+    win.set_basis("tt")
+    win.run_map()
+    assert wait(lambda: not win.busy and win.last["map_corner"][0] == "TT")
+    map_labels_match(win)                     # TT 기준
+    win.set_basis("worst")
     win.tabs.setCurrentIndex(1)               # 탭을 바꿔도 계산하지 않는다
     for _ in range(60):
         app.processEvents()
@@ -371,8 +377,54 @@ def gui_smoke(found) -> None:
     assert wait(lambda: not win.busy and win.last.get("sweep_basis", "TT") != "TT")
     win.set_basis("tt")
     assert win.basis == "tt"
+    # 모델 파일이 바뀌면 (재학습) 자동으로 다시 불러온다: 바뀐 뒤 두 번 연속 같으면
+    mp = win.engine.slots["read_all"].path
+    old = win.engine.slots["read_all"]
+    st = os.stat(mp)
+    os.utime(mp, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    win._check_files()
+    assert win.engine.slots["read_all"] is old          # 첫 확인은 쓰는 중일 수 있어 기다림
+    win._check_files()
+    assert wait(lambda: not win.busy and "read_all" in win.engine.slots)
+    assert win.engine.slots["read_all"] is not old and "다시 불러오기" in win.status.text(), win.status.text()
+    win._check_files()
+    win._check_files()
+    assert "read_all" in win.engine.slots                # 그대로면 다시 안 부름
+    print("  모델 파일 바뀜 → 자동 다시 불러오기 OK")
     win.close()
     print("  화면: 5개 탭 그리기 OK")
+
+
+def map_labels_match(win, tol: float = 0.005) -> None:
+    """Contour box 꼭짓점의 숫자(그 corner Vtsat 으로 구한 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의
+    map 색(그린 격자 값을 선형 보간)과 tol 안에서 같은지. 모델 하나씩 보기마다 그 모델의 box 로 확인."""
+    import numpy as np
+    from scipy.interpolate import RegularGridInterpolator
+    from core.studio_engine import corners_for
+    xa, xs, ya, ys, _res, cond, _z = win.last["map"]
+    basis, cr, sets, imp = win.last["map_corner"]
+    k = max(0.0, 1.0 - imp / 100.0)
+    n_chk = 0
+    for view in range(win.mp_view.count()):
+        win.mp_view.setCurrentIndex(view)
+        win._redraw_map()
+        key, V = win.last["map_V"]
+        if key == "__chip__":
+            continue
+        f = RegularGridInterpolator((ys, xs), V, bounds_error=False, fill_value=np.nan)
+        s = win.engine.slots[key]
+        for c, off in corners_for(sets, s.mode, s.temperature).items():
+            x, y = cond[xa] + k * off.get(xa, 0.0), cond[ya] + k * off.get(ya, 0.0)
+            v = cr["vmin"][key][cr["names"].index(c)]
+            g = float(f([[y, x]])[0])
+            if not (np.isfinite(v) and np.isfinite(g)) or v <= win.engine.vop_bounds()[0] + 1e-9:
+                continue
+            assert abs(v - g) < tol, (basis, key, c, x, y, v, g)
+            n_chk += 1
+    assert n_chk >= 4, n_chk
+    win.mp_view.setCurrentIndex(0)
+    win._redraw_map()
+    print(f"  Contour corner 숫자 = 그 점의 색: {n_chk} 점 OK ({basis})")
 
 
 def QtCore_sleep(ms: int) -> None:
