@@ -214,3 +214,22 @@ Fixed corner 모델로 25 °C 에서 한 번 뽑고 read·write 에 같이 쓴�
 GUI 는 corners.json 의 4점에 (1 - Global 개선 %) 를 곱해 Contour 에 box 로 그리고, 가장 나쁜 corner 의 Vmin 으로 판별한다.
 온도별 worst corner 가 필요하면 `--temp 125` / `--temp -40` 을 붙여 gen·extract 한다 (덱 `VTSAT_T125_*`, 출력 `00c_corners/T125/corners.json`). GUI 는 모델 온도와 같은 파일을 고르고, 없으면 25 °C 공통 파일을 쓴다.
 corners.json 이 있으면 `tools/budget_curve.py` 도 corner box 안의 hold-out 조건만 따로 오차를 잰다.
+
+## Signoff corner 보정 (선택): 00d_corner_mc
+
+```bash
+python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json gen        # FSG/SFG MC 덱 (mode 당 200개)
+(덱을 PrimeSim 으로 시뮬레이션)
+python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json extract    # → 00d_corner_mc/<mode>/dataset_<mode>.csv
+python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json fit        # 02_train 뒤. → correction.pkl, fit_<mode>.md
+```
+
+학습 덱은 TT + VTMSKEW 로 global 을 흉내 내므로 실제 corner 모델과 어긋날 수 있다 (논문 FSG Vmin +23 mV).
+signoff corner(FSG, SFG)를 실제 corner 모델(#CORNER#)로 local MC 해서, 메인 GP 는 그대로 두고 corner 에서의
+잔차(mu, log sigma)만 더한다. 논문 docs/decisions/corner_recalibration_20260709.md 의 채택안(per-corner residual)과 같다.
+- 덱: corner 2 × Vop 5 × local 조건 20 (1번 nominal + Sobol 19, lpu·l_com·l_sk·mpu·m_com·m_sk·WLUD). VTMSKEW = 0.
+  기본 폴더 `work_dir/00d_corner_mc/<mode>/decks` (학습 sim_dirs 와 같으면 멈춘다). 설정 `corner_mc` 는 선택.
+- 보정: Vop 별 잔차 평균(논문 방식) + local 조건에 따라 다르면 작은 GP (조건 단위 LOO 로 10 % 이상 좋을 때만).
+  corner 위치는 mode 온도의 `00c_corners/T<온도>/corners.json` (없으면 25 °C 파일).
+- 적용: (cn, pu) 평면에서 TT = 0, corner = 1 로 가중 (TT→corner 직선 위에서는 거리에 비례, 옆으로 멀어지면 0).
+  Global 개선 % 로 box 가 줄면 보정도 같은 비율로 준다. `fit_<mode>.md` 에 보정 전/후 corner Vmin 오차가 나온다.

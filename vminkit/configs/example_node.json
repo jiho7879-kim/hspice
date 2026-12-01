@@ -195,5 +195,26 @@
       "unit": "V"
     },
     "temperature_C": 25
+  },
+  "corner_mc": {
+    "_note": "선택. 00d_corner_mc.py: signoff corner 를 실제 corner 모델로 local MC → 메인 모델 잔차 보정. 폴더는 학습 sim_dirs 와 달라야 한다",
+    "corners": [
+      "FSG",
+      "SFG"
+    ],
+    "n_points": 20,
+    "seed": 2031,
+    "deck_out_dir": {
+      "read": "/path/to/read_corner_mc",
+      "write": "/path/to/write_corner_mc"
+    },
+    "sim_dirs": {
+      "read": [
+        "/path/to/read_corner_mc"
+      ],
+      "write": [
+        "/path/to/write_corner_mc"
+      ]
+    }
   }
 }
