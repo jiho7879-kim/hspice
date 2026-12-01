@@ -142,12 +142,26 @@ python vminkit/04_studio.py                                             # 화면
 - 축 이름·개수, 학습 범위, Vop, 기본 z 목표는 모델 `meta`(02_train 이 저장)에서 자동으로 온다. 노드나 축이 달라도
   코드를 고칠 필요가 없다. 설정으로 열면 mode 마다 `_all`(전체 데이터 모델)을 기본으로 고른다.
 - 왼쪽: 수율 목표(array Mb + yield → z, 또는 z 직접 입력)와 축별 슬라이더/입력칸. 슬라이더 끝 = 학습 데이터 범위,
-  범위 밖 값은 입력은 되지만 "외삽"으로 표시된다.
+  범위 밖 값은 입력은 되지만 "외삽"으로 표시된다. 축은 화면에서 이름으로 보인다 (cn = NFET Vt shift,
+  pu = PFET Vt shift, sk = PD,PG skew, lpu / l_com / l_sk = PFET / NFET Local variation, PD,PG Local skew,
+  mpu / m_com / m_sk = PFET / NFET Mobility, PD,PG Mobility skew). 일괄 예측 CSV 열 이름은 원래 키 그대로.
+- 값을 바꿔도 바로 계산하지 않는다. 왼쪽 아래 [계산] (Ctrl+Enter) 을 눌러야 모든 탭에 반영된다
+  (바뀐 뒤 아직 계산 안 했으면 버튼이 주황색).
+- Assist
+  - WLUD (read assist) = 모델 입력축 `wl_ratio` (VWL / VDD). read·write 둘 다에 학습된 대로 반영된다.
+  - NBL (write assist, %) = 학습 데이터에 없는 가상 축. write 의 z = (μ + Vop × NBL%) / σ, read 에는 영향 없음.
+    두 축 모두 sweep / Contour 축으로 고를 수 있다.
+- Global corner: `work_dir/00c_corners/corners.json` (00c 단계가 25°C 에서 뽑은 TT 대비 FFG/SSG/FSG/SFG 의
+  Vtsat 차이, cn·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
+  Global 개선 % 만큼 corner 가 TT 쪽으로 줄어든다 (offset × (1 − 개선%)).
+- 기준 [TT | Worst corner]: 현재 조건 Vmin, 1축 sweep, Contour 탭 안에서 고른다 (세 탭이 같이 바뀜).
+  Worst corner = 왼쪽 조건을 TT 로 보고 TT + 4 corner 점 중 Vmin 이 가장 높은 값 (모드마다).
 - 탭
-  - 예측: 모드별 Vmin(모델 불확도 ±1σ 범위 포함), 칩 Vmin(= 모드 중 가장 높은 값, 어느 모드가 결정하는지),
-    mu / sigma / z 의 Vop 곡선. 조건을 바꾸면 바로 갱신된다.
+  - 현재 조건 Vmin: 조건 한 점의 모드별 Vmin(모델 불확도 ±1σ), 칩 Vmin(= 모드 중 가장 높은 값),
+    corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).
   - 1축 sweep: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
-  - 2D map: 두 축 평면의 Vmin 지도와 목표 Vmin 경계, 모드별 한계선, 만족 면적.
+  - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.
+    Worst 기준이면 각 격자점을 TT 로 보고 corner 점을 직접 계산한다 (계산량 × 5).
   - 민감도: 축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin 변화 (tornado).
   - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
 - Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.
@@ -164,7 +178,7 @@ python vminkit/04_studio.py                                             # 화면
 python vminkit/tests/test_gen_decks.py  # 논문 조건과 일치, 덱 생성 → 추출까지 이어지는지
 python vminkit/tests/test_extract.py    # 가짜 PrimeSim 덱 60개로 끝까지 실행
 python vminkit/tests/test_train.py      # 해석식 가짜 데이터로 학습 → 저장 → 불러오기
-python vminkit/tests/test_studio.py     # 가짜 read/write 모델로 Vmin·sweep·map·민감도·일괄 예측 (PySide6 + 화면 있으면 GUI 도)
+python vminkit/tests/test_studio.py     # 가짜 read/write 모델로 Vmin·NBL·corner·sweep·Contour·민감도·일괄 예측 (PySide6 + 화면 있으면 GUI 도)
 ```
 
 ## 덱 수 줄이기 평가 (선택)
