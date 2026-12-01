@@ -12,6 +12,9 @@
   - 민감도: 축마다 학습 범위 끝까지 옮겼을 때 Vmin 변화 (tornado).
   - 일괄 예측: 조건 CSV → Vmin CSV.
 
+모델을 처음 열 때 GP 행렬(8500행이면 모델당 약 10~30 s)을 계산해서 model.pkl 옆 studio_cache/ 에 저장한다.
+다음부터는 그 캐시를 바로 연다 (모델당 1 s 안팎, 디스크는 출력당 약 0.6 GB). --no-cache 로 끌 수 있다.
+
 PySide6 + matplotlib. Python 3.8 에서는 `pip install "PySide6<6.7"` (6.6.x 가 3.8 을 지원하는 마지막 버전).
 리눅스 서버에서는 X11 화면(MobaXterm, ssh -X, VNC 등)이 있어야 한다.
 모델 파일(model.pkl)은 pickle 이라 직접 학습한 파일만 연다.
@@ -178,6 +181,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--model", nargs="*", default=[], help="model.pkl 경로 (여러 개)")
     ap.add_argument("--vop-step", type=float, default=0.005, help="Vmin 계산용 Vop 격자 간격 V (기본 0.005)")
     ap.add_argument("--scale", type=float, default=None, help="화면 배율 (예: 1.25). 글자가 너무 작거나 클 때")
+    ap.add_argument("--no-cache", action="store_true",
+                    help="GP 행렬 캐시(model.pkl 옆 studio_cache/)를 쓰지도 만들지도 않음")
     a = ap.parse_args(argv)
 
     if a.scale:
@@ -195,7 +200,7 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     from PySide6 import QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
-    win = StudioWindow(vop_step=a.vop_step)
+    win = StudioWindow(vop_step=a.vop_step, cache=not a.no_cache)
     win.show()
     paths: List[Path] = []
     from core.studio_engine import discover_models
@@ -379,8 +384,9 @@ if _QT:
                 self.set_value(v)
 
     class StudioWindow(QW.QMainWindow):
-        def __init__(self, vop_step: float = 0.005) -> None:
+        def __init__(self, vop_step: float = 0.005, cache: bool = True) -> None:
             super().__init__()
+            self.cache = cache
             from core.studio_engine import Engine
             self.engine = Engine(vop_step=vop_step)
             self.values: Dict[str, float] = {}
@@ -408,6 +414,8 @@ if _QT:
             self.t_auto = self._timer(450, True, self._auto_tabs)
             self.t_poll = self._timer(50, False, self._poll)
             self.t_poll.start()
+            self.t_tick = self._timer(1000, False, self._tick)
+            self.t_tick.start()
             self._rebuild()
 
         def _timer(self, ms: int, single: bool, fn: Callable) -> "QtCore.QTimer":
@@ -1287,8 +1295,10 @@ if _QT:
             if self.busy:
                 self.set_status("다른 계산이 진행 중입니다. 끝난 뒤 다시 누르세요.", "warn")
                 return
+            import time
             self.busy = True
-            self.set_status(f"{label} 계산 중…")
+            self._job_t0, self._job_msg = time.time(), f"{label} 계산 중…"
+            self.set_status(self._job_msg)
             self.pbar.setValue(0)
             self.pbar.setVisible(True)
             QW.QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
@@ -1309,13 +1319,18 @@ if _QT:
                     if m[0] == "progress":
                         self.pbar.setValue(int(m[1] * 1000))
                         continue
+                    if m[0] == "msg":
+                        self._job_msg = m[1]
+                        continue
                     self.busy = False
                     self.pbar.setVisible(False)
                     QW.QApplication.restoreOverrideCursor()
+                    import time
+                    took = time.time() - self._job_t0
                     if m[0] == "done":
                         try:
                             m[2](m[3])
-                            self.set_status(f"{m[1]} 완료", "ok")
+                            self.set_status(f"{m[1]} 완료 ({took:.1f} s)", "ok")
                         except Exception as ex:  # noqa: BLE001
                             traceback.print_exc()
                             self.set_status(f"{m[1]} 표시 실패: {ex}", "bad")
@@ -1323,6 +1338,14 @@ if _QT:
                         self.set_status(f"{m[1]} 실패: {m[2]}", "bad")
             except queue.Empty:
                 pass
+
+        def _tick(self) -> None:
+            """계산 중에는 지금 단계와 걸린 시간을 1초마다 보여 준다 (멈춘 것처럼 보이지 않게)."""
+            if not self.busy:
+                return
+            import time
+            sec = int(time.time() - self._job_t0)
+            self.set_status(f"{self._job_msg}   ·   {sec} s")
 
         def set_status(self, text: str, kind: str = "info") -> None:
             col = {"ok": C["ok"], "bad": C["bad"], "warn": C["warn"]}.get(kind, C["muted"])
@@ -1401,7 +1424,8 @@ if _QT:
                 out, errs = [], []
                 for i, p in enumerate(paths):
                     try:
-                        out.append(load_model(p))
+                        out.append(load_model(p, cache=self.cache,
+                                              log=lambda m, i=i: self.jobs.put(("msg", f"[{i + 1}/{len(paths)}] {m}"))))
                     except Exception as ex:  # noqa: BLE001
                         errs.append(f"{p}: {ex}")
                     prog((i + 1) / len(paths))
