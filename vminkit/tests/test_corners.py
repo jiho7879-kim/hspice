@@ -86,6 +86,24 @@ def main():
         corners.main(["extract", "--config", str(cp)])
         res = json.loads((tmp / "work" / "00c_corners" / "corners.json").read_text(encoding="utf-8"))
         assert res["warnings"], res
+
+        # 온도별: --temp 125 / -40 → VTSAT_T125_*, 00c_corners/T125/corners.json
+        cfg["corners"].pop("result")
+        cp.write_text(json.dumps(cfg))
+        for t, tag in ((125, "T125"), (-40, "Tm40")):
+            corners.main(["gen", "--config", str(cp), "--temp", str(t)])
+            txt = (tmp / "vt" / f"VTSAT_{tag}_FSG.in").read_text()
+            assert f".temp '({t}) + (0)'" in txt, txt[:300]
+            for d in sorted((tmp / "vt").glob(f"VTSAT_{tag}_*.in")):
+                g, dd, p = VT[d.stem.split("_")[-1].lower()]
+                d.with_suffix(".md0").write_text(f"$DATA1\n.TITLE 'x'\nindex vtsat1_pu vtsat1_pg vtsat1_pd "
+                                                 f"temper alter#\n1 {p} {g} {dd} {t} 1\n")
+            corners.main(["extract", "--config", str(cp), "--temp", str(t)])
+            r2 = json.loads((tmp / "work" / "00c_corners" / tag / "corners.json").read_text(encoding="utf-8"))
+            assert r2["temperature_C"] == t and abs(r2["corners"]["FSG"]["cn"] + 29.0) < 1e-6, r2
+        # 25 °C 공통 파일은 그대로
+        assert json.loads((tmp / "work" / "00c_corners" / "corners.json").read_text(encoding="utf-8"))[
+            "temperature_C"] == 25
     print("OK test_corners")
 
 

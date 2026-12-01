@@ -212,4 +212,5 @@ FFG / SSG / FSG / SFG 의 위치는 corner 모델 Vtsat 와 TT Vtsat 의 차이�
 tr.in.tpl 의 vtsat1_pg · vtsat1_pd · vtsat1_pu 로 cn = (dPG + dPD)/2, sk = (dPG - dPD)/2, pu = d|PU| (TT 대비 mV, 양수 = 느림; 덱 정의 PG = cn + sk, PD = cn - sk 의 역).
 Fixed corner 모델로 25 °C 에서 한 번 뽑고 read·write 에 같이 쓴다 (cn·pu 축과 Global 개선 % 모두 25 °C Vt 기준). 설정은 `corners` 항목, Vtsat 템플릿은 경로만 적는다.
 GUI 는 corners.json 의 4점에 (1 - Global 개선 %) 를 곱해 Contour 에 box 로 그리고, 가장 나쁜 corner 의 Vmin 으로 판별한다.
+온도별 worst corner 가 필요하면 `--temp 125` / `--temp -40` 을 붙여 gen·extract 한다 (덱 `VTSAT_T125_*`, 출력 `00c_corners/T125/corners.json`). GUI 는 모델 온도와 같은 파일을 고르고, 없으면 25 °C 공통 파일을 쓴다.
 corners.json 이 있으면 `tools/budget_curve.py` 도 corner box 안의 hold-out 조건만 따로 오차를 잰다.
