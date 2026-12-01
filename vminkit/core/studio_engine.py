@@ -432,7 +432,8 @@ class Engine:
 
     def __init__(self, vop_step: float = 0.005) -> None:
         self._fast: Dict[int, _FastMean] = {}
-        self.use_corr = True          # corner 보정(correction.pkl) 사용
+        # corner 보정(correction.pkl): 'worst' = 보정 전/후 중 z 가 낮은(Vmin 이 높은) 쪽, 'on' = 항상 보정, 'off'
+        self.corr_mode = "worst"
         self.slots: Dict[str, ModelSlot] = {}
         self.vop_step = vop_step
 
@@ -550,15 +551,25 @@ class Engine:
                 fm = self._fast[id(slot.surr)] = _FastMean(slot.surr)
             mu, sg = fm(X)
             mu_sd = sg_sd = np.full(len(X), np.nan)
-        if slot.corr is not None and self.use_corr:
-            # 주 GP 는 그대로, corner MC 잔차를 더한다 (TT 에서 0, corner 방향으로 선형, std 는 그대로)
-            mu, sg = slot.corr.apply(X, mu, sg)
         n, nv = len(conds), len(vops)
-        mu, mu_sd, sg, sg_sd = (a.reshape(n, nv) for a in (mu, mu_sd, sg, sg_sd))
         if "nbl" in cond_axes and self.applies(slot, "nbl"):
             # NBL: write margin 에 Vop × NBL% 가 더해진다 → z = (mu + Vop·NBL) / sigma
             nbl = np.asarray(conds, float)[:, list(cond_axes).index("nbl")] / 100.0
-            mu = mu + nbl[:, None] * np.asarray(vops, float)[None, :]
+            add = (nbl[:, None] * np.asarray(vops, float)[None, :]).ravel()
+        else:
+            add = 0.0
+        mode = self.corr_mode if slot.corr is not None else "off"
+        if mode in ("on", "worst"):
+            # 주 GP 는 그대로, corner MC 잔차를 더한다 (TT 에서 0, corner 방향으로 선형, std 는 그대로)
+            mu_c, sg_c = slot.corr.apply(X, mu, sg)
+            if mode == "worst":
+                # 보정 전/후 중 z = (μ + NBL)/σ 가 낮은 쪽 (점마다) → Vmin 은 둘 중 높은(나쁜) 값 이상
+                worse = (mu_c + add) / sg_c < (mu + add) / sg
+                mu_c = np.where(worse, mu_c, mu)
+                sg_c = np.where(worse, sg_c, sg)
+            mu, sg = mu_c, sg_c
+        mu = mu + add
+        mu, mu_sd, sg, sg_sd = (a.reshape(n, nv) for a in (mu, mu_sd, sg, sg_sd))
         return mu, mu_sd, sg, sg_sd
 
     # -- 공개 API ----------------------------------------------------------------
