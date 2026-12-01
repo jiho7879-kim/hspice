@@ -145,6 +145,9 @@ python vminkit/04_studio.py                                             # 화면
   범위 밖 값은 입력은 되지만 "외삽"으로 표시된다. 축은 화면에서 이름으로 보인다 (cn = NFET Vt shift,
   pu = PFET Vt shift, sk = PD,PG skew, lpu / l_com / l_sk = PFET / NFET Local variation, PD,PG Local skew,
   mpu / m_com / m_sk = PFET / NFET Mobility, PD,PG Mobility skew). 일괄 예측 CSV 열 이름은 원래 키 그대로.
+- NFET 입력 [공통 + skew | PG / PD 따로]: PG / PD 모드에서는 PG, PD 를 따로 넣고 모델에는
+  cn = (PG+PD)/2, sk = (PG−PD)/2 로 바꿔 넣는다 (local, mobility 도 같은 식, 덱 정의 PG = 공통 + skew, PD = 공통 − skew).
+  PG−PD 차이가 skew 학습 범위의 2배(예: 40 mV)를 넘으면 외삽 경고. sweep / Contour 축은 모델 축(cn, sk) 그대로.
 - 값을 바꿔도 바로 계산하지 않는다. 왼쪽 아래 [계산] (Ctrl+Enter) 을 눌러야 모든 탭에 반영된다
   (바뀐 뒤 아직 계산 안 했으면 버튼이 주황색).
 - Assist

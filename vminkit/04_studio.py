@@ -412,6 +412,8 @@ if _QT:
             self.basis = "tt"                                  # 'tt' | 'worst' (현재 조건·sweep·Contour 탭 공통)
             self.basis_btns: List[tuple] = []
             self.pending = False
+            self.pgpd = False                                  # 공정 조건을 PG / PD 따로 입력
+            self.pair_rows: Dict[str, tuple] = {}              # 공통 축 → (PG row, PD row, 경고 label)
 
             fams = set(QtGui.QFontDatabase.families())
             self.family = next((f for f in FONT_CANDIDATES if f in fams), QW.QApplication.font().family())
@@ -692,6 +694,36 @@ if _QT:
             hr.addStretch(1)
             hr.addWidget(_btn("기준값으로", self.reset_values, "link"))
             l.addLayout(hr)
+            from core.studio_engine import PGPD_PAIRS
+            pairs = [pp for pp in PGPD_PAIRS if pp[0] in axes and pp[1] in axes]
+            if pairs:
+                mr = QW.QHBoxLayout()
+                mr.addWidget(_lab("NFET 입력"))
+                box = QW.QFrame()
+                box.setObjectName("seg")
+                box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
+                bl = QW.QHBoxLayout(box)
+                bl.setContentsMargins(2, 2, 2, 2)
+                bl.setSpacing(0)
+                grp = QW.QButtonGroup(box)
+                for key, text, tip in ((False, "공통 + skew", "NFET 공통 shift 와 PD,PG skew 로 입력 (모델 축 그대로)"),
+                                       (True, "PG / PD 따로", "PG, PD 를 따로 입력. 공통 = (PG+PD)/2, skew = (PG−PD)/2 로 "
+                                                             "바꿔 모델에 넣습니다")):
+                    b = QW.QPushButton(text)
+                    b.setObjectName("segbtn")
+                    b.setCheckable(True)
+                    b.setChecked(self.pgpd == key)
+                    b.setToolTip(tip)
+                    b.setMinimumWidth(b.fontMetrics().horizontalAdvance(text) + 30)
+                    b.clicked.connect(lambda _=False, k=key: self.set_pgpd(k))
+                    grp.addButton(b)
+                    bl.addWidget(b)
+                mr.addWidget(box)
+                mr.addStretch(1)
+                l.addLayout(mr)
+            pair_of = {pp[0]: pp for pp in pairs} if self.pgpd else {}
+            skip = {pp[1] for pp in pairs} if self.pgpd else set()
+            self.pair_rows = {}
             l.addWidget(_lab("슬라이더 끝 = 학습 데이터 범위. 범위 밖 값도 입력할 수 있지만 외삽입니다. "
                              "입력칸에서 ↑/↓ 로 범위의 1 % 씩 움직입니다.", "subtle", wrap=True))
             l.addSpacing(4)
@@ -704,8 +736,29 @@ if _QT:
                 r.changed.connect(self._on_axis)
                 self.rows[a] = r
                 l.addWidget(r)
+            def add_pair(pp) -> None:
+                com, sk, what, unit = pp
+                (clo, chi), (slo, shi) = self.engine.axis_range(com), self.engine.axis_range(sk)
+                pg, pd = to_pgpd(self.values[com], self.values[sk])
+                rows = []
+                for side, v in (("PG", pg), ("PD", pd)):
+                    r = AxisRow(f"{com} {'+' if side == 'PG' else '−'} {sk}", f"{side} {what}", clo + slo, chi + shi,
+                                v, unit)
+                    r.changed.connect(lambda _n, _v, c=com: self._on_pair(c))
+                    l.addWidget(r)
+                    rows.append(r)
+                warn = _lab("", "subtle")
+                warn.setWordWrap(True)
+                l.addWidget(warn)
+                self.pair_rows[com] = (rows[0], rows[1], warn)
+                self._pair_note(com)
+            from core.studio_engine import to_pgpd
             for a in axes:
-                if a not in ASSIST_AXES:
+                if a in ASSIST_AXES or a in skip:
+                    continue
+                if a in pair_of:
+                    add_pair(pair_of[a])
+                else:
                     add_row(a)
             assist = [a for a in axes if a in ASSIST_AXES]
             if assist:
@@ -886,6 +939,62 @@ if _QT:
             self.values[a] = v
             self._mark_pending()
 
+        def set_pgpd(self, on: bool) -> None:
+            if on == self.pgpd:
+                return
+            self.pgpd = on
+            if self.rows or self.pair_rows:
+                self._sidebar(self.engine.axes())
+                self._draw_strip(self.cond())
+
+        def _pair_sk(self, com: str) -> str:
+            from core.studio_engine import PGPD_PAIRS
+            return next(pp[1] for pp in PGPD_PAIRS if pp[0] == com)
+
+        def _on_pair(self, com: str) -> None:
+            """PG / PD 입력 → 모델 축 (공통, skew)."""
+            from core.studio_engine import from_pgpd
+            pg, pd, _w = self.pair_rows[com]
+            self.values[com], self.values[self._pair_sk(com)] = from_pgpd(pg.value, pd.value)
+            self._pair_note(com)
+            self._mark_pending()
+
+        def _pair_bad(self, com: str) -> List[str]:
+            sk = self._pair_sk(com)
+            c, k = self.values[com], self.values[sk]
+            (clo, chi), (slo, shi) = self.engine.axis_range(com), self.engine.axis_range(sk)
+            nd = _decimals(clo, chi) + 1
+            bad = []
+            if not (slo - 1e-9 <= k <= shi + 1e-9):
+                bad.append(f"PG−PD = {_fmt(2 * k, nd)} 가 학습 범위 {_fmt(2 * slo, nd)} … {_fmt(2 * shi, nd)} 밖")
+            if not (clo - 1e-9 <= c <= chi + 1e-9):
+                bad.append(f"(PG+PD)/2 = {_fmt(c, nd)} 가 학습 범위 {_fmt(clo, nd)} … {_fmt(chi, nd)} 밖")
+            return bad
+
+        def _pair_note(self, com: str) -> None:
+            """PG·PD 차이가 skew 학습 범위를 넘거나 평균이 공통 축 범위를 넘으면 경고."""
+            _pg, _pd, w = self.pair_rows[com]
+            bad = self._pair_bad(com)
+            if bad:
+                w.setText("⚠ 외삽: " + ";  ".join(bad))
+                w.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
+            else:
+                sk = self._pair_sk(com)
+                nd = _decimals(*self.engine.axis_range(com)) + 1
+                w.setText(f"→ 모델 입력  {com} = {_fmt(self.values[com], nd)},  {sk} = {_fmt(self.values[sk], nd)}")
+                w.setStyleSheet("")
+
+        def _sync_rows(self) -> None:
+            """self.values → 화면의 입력칸 (PG / PD 줄 포함)."""
+            from core.studio_engine import to_pgpd
+            for a, r in self.rows.items():
+                r.set_value(self.values[a], emit=False)
+            for com, (pg, pd, _w) in self.pair_rows.items():
+                g, d = to_pgpd(self.values[com], self.values[self._pair_sk(com)])
+                pg.set_value(g, emit=False)
+                pd.set_value(d, emit=False)
+                self._pair_note(com)
+
         def _mark_pending(self, *_a) -> None:
             """왼쪽 값이 바뀜: 계산은 하지 않고 [계산] 버튼만 강조한다 (값 표시는 바로 바뀜)."""
             if not self.rows:
@@ -919,9 +1028,9 @@ if _QT:
             self.refresh()
 
         def reset_values(self) -> None:
-            for a, r in self.rows.items():
-                r.set_value(self.engine.default_value(a), emit=False)
-                self.values[a] = r.value
+            for a in self.values:
+                self.values[a] = self.engine.default_value(a)
+            self._sync_rows()
             self._mark_pending()
 
         def cond(self) -> Dict[str, float]:
@@ -1069,9 +1178,26 @@ if _QT:
             lay.addWidget(card, 1)
 
         def _draw_strip(self, cond: Dict[str, float]) -> None:
-            from core.studio_engine import axis_label, axis_unit
+            from core.studio_engine import PGPD_PAIRS, axis_label, axis_unit, to_pgpd
             parts = []
+            skews = {pp[1]: pp for pp in PGPD_PAIRS if pp[0] in self.pair_rows}
             for a, v in cond.items():
+                if a in skews:
+                    continue
+                if a in self.pair_rows:              # PG / PD 입력 모드: PG, PD 로 보여 준다
+                    com, sk, what, unit = next(pp for pp in PGPD_PAIRS if pp[0] == a)
+                    g, d = to_pgpd(v, cond[sk])
+                    g0, d0 = to_pgpd(self.engine.default_value(com), self.engine.default_value(sk))
+                    bad = bool(self._pair_bad(com))
+                    nd = self.pair_rows[com][0].nd
+                    u = " mV" if unit == "mV" else ""
+                    for side, x, x0 in (("PG", g, g0), ("PD", d, d0)):
+                        ch = abs(x - x0) > 1e-12
+                        bg, fg = ((C["warn_soft"], C["warn"]) if bad else
+                                  (C["accent"], "#FFFFFF") if ch else (C["surface"], C["muted"]))
+                        parts.append(f"<span style='background:{bg}; color:{fg}; font-weight:{700 if ch else 400};'>"
+                                     f"&nbsp;{side} {what} = {_fmt(x, nd)}{u}&nbsp;</span>")
+                    continue
                 r = self.rows.get(a)
                 nd = r.nd if r else 3
                 u = {"mV": " mV", "%": " %"}.get(axis_unit(a), "")
@@ -1710,7 +1836,7 @@ if _QT:
 
         # -- 갱신 ------------------------------------------------------------------------
         def refresh(self, all_tabs: bool = False) -> None:
-            if not self.engine.slots or not self.rows:
+            if not self.engine.slots or not (self.rows or self.pair_rows):
                 return
             self.pending = False
             self._update_pending()
@@ -2036,11 +2162,11 @@ if _QT:
                 return
             d = json.loads(Path(p).read_text(encoding="utf-8"))
             ax = d.get("axes", d)
-            skipped = [k for k in ax if k not in self.rows]
+            skipped = [k for k in ax if k not in self.values]
             for k, v in ax.items():
-                if k in self.rows:
-                    self.rows[k].set_value(float(v), emit=False)
-                    self.values[k] = self.rows[k].value
+                if k in self.values:
+                    self.values[k] = float(v)
+            self._sync_rows()
             yt = d.get("yield_target")
             if isinstance(yt, dict):
                 self.e_mb.setText(str(yt.get("array_mb", self.e_mb.text())))

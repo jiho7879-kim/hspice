@@ -241,6 +241,21 @@ def gui_smoke(found) -> None:
     assert not win.pending and win.kpi["read_all"]["val"].text() != before
     win.rows["cn"].set_value(30)
     win.refresh()
+    # PG / PD 따로 입력: cn = (PG+PD)/2, sk = (PG-PD)/2, skew 범위 밖이면 경고
+    win.set_pgpd(True)
+    assert "cn" in win.pair_rows and "cn" not in win.rows and "sk" not in win.rows
+    pg, pd, warn = win.pair_rows["cn"]
+    pg.set_value(20)
+    pd.set_value(-10)
+    assert abs(win.values["cn"] - 5) < 1e-9 and abs(win.values["sk"] - 15) < 1e-9, win.values
+    assert "외삽" not in warn.text()
+    pd.set_value(-30)                          # PG-PD = 50 > 2 × sk 범위(약 40)
+    assert "외삽" in warn.text(), warn.text()
+    assert "PG Vt shift" in win.cond_strip.text()
+    win.reset_values()
+    assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
+    win.set_pgpd(False)
+    assert "sk" in win.rows
     win.set_basis("worst")
     assert win.basis == "worst" and "worst corner" in win.kpi["read_all"]["sub"].text()
     assert all(bw.isChecked() for _, bw in win.basis_btns)
