@@ -18,7 +18,8 @@ target (덱 폴더):
     corner_mc  00d_corner_mc 의 corner MC 덱 (corner_mc.deck_out_dir)
     --dir      직접 폴더 지정 (여러 번 가능)
 
-이미 결과(.mt0/.md0 등)가 있는 덱은 건너뛴다 (--redo 면 다시). 로그: work_dir/00s_simulate/run_<시각>.log
+이미 결과(.mt0/.md0 등)가 있는 덱은 건너뛴다 (--redo 면 다시). 제출한 덱은 폴더의 .vminkit_submitted 에
+적어 두고, 결과가 아직 없어도 다시 내지 않는다 (큐에서 도는 중일 수 있으므로. 실패해서 다시 내려면 --resubmit). 로그: work_dir/00s_simulate/run_<시각>.log
 
 설정 (선택):
   "simulate": {
@@ -47,6 +48,7 @@ STEP_DIR = "00s_simulate"
 DEFAULT_VERSION = "2024.09-SP1-3"
 DEFAULT_COMMAND = "primesim_sub -spice -v {version} -short -i {deck} -o {out}"
 VERSION_RE = re.compile(r"PrimeSim\s+HSPICE\s*:\s*(\S+)", re.IGNORECASE)
+SUBMITTED = ".vminkit_submitted"     # 덱 폴더에 제출한 덱 이름을 적어 둔다 (큐에 있는 덱을 두 번 내지 않게)
 RESULT_GLOBS = ("{stem}.m[td]*", "{stem}*.mt[0-9]*", "{stem}*.md[0-9]*")
 
 
@@ -106,6 +108,21 @@ def has_result(deck: Path) -> bool:
     return False
 
 
+def submitted(d: Path) -> set:
+    try:
+        return set((d / SUBMITTED).read_text(encoding="utf-8").split())
+    except OSError:
+        return set()
+
+
+def mark_submitted(p: Path) -> None:
+    try:
+        with open(p.parent / SUBMITTED, "a", encoding="utf-8") as f:
+            f.write(p.name + "\n")
+    except OSError:
+        pass
+
+
 def glob_escape(s: str) -> str:
     return re.sub(r"([\[\]*?])", r"[\1]", s)
 
@@ -115,19 +132,26 @@ def build_cmd(template: str, version: str, deck: Path) -> List[str]:
 
 
 def run(dirs: List[Path], version: str, template: str, redo: bool, dry: bool, jobs: int, pattern: str,
-        log_path: Optional[Path]) -> Dict[str, int]:
+        log_path: Optional[Path], resubmit: bool = False) -> Dict[str, int]:
     todo: List[Path] = []
-    skipped = 0
+    skipped = waiting = 0
     for d in dirs:
         if not d.is_dir():
             print(f"  [주의] 폴더가 없습니다: {d}")
             continue
         decks = sorted(d.glob(pattern))
-        done = [p for p in decks if not redo and has_result(p)]
+        done = {p for p in decks if not redo and has_result(p)}
+        sub = set() if (redo or resubmit) else submitted(d)
+        pend = {p for p in decks if p not in done and p.name in sub}
         skipped += len(done)
-        todo += [p for p in decks if p not in set(done)]
-        print(f"  {d}: 덱 {len(decks)}개, 결과 있음 {len(done)}개 → 제출 {len(decks) - len(done)}개")
-    stats = {"submitted": 0, "failed": 0, "skipped": skipped, "total": len(todo)}
+        waiting += len(pend)
+        new = [p for p in decks if p not in done and p not in pend]
+        todo += new
+        print(f"  {d}: 덱 {len(decks)}개, 결과 있음 {len(done)}개"
+              + (f", 제출했지만 결과 아직 없음 {len(pend)}개" if pend else "") + f" → 제출 {len(new)}개")
+    if waiting:
+        print(f"  (결과를 기다리는 덱 {waiting}개는 다시 내지 않음. 시뮬레이션이 실패해서 다시 내려면 --resubmit)")
+    stats = {"submitted": 0, "failed": 0, "skipped": skipped, "waiting": waiting, "total": len(todo)}
     if not todo:
         print("  제출할 덱이 없습니다.")
         return stats
@@ -152,6 +176,8 @@ def run(dirs: List[Path], version: str, template: str, redo: bool, dry: bool, jo
         for i, (p, rc, out) in enumerate(ex.map(one, todo)):
             ok = rc == 0
             stats["submitted" if ok else "failed"] += 1
+            if ok:
+                mark_submitted(p)
             if logf:
                 logf.write(f"{time.strftime('%H:%M:%S')} rc={rc} {p}\n" + (out + "\n" if out else ""))
             if not ok:
@@ -176,6 +202,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--pattern", default=None, help="덱 파일 패턴 (기본 설정 deck.pattern, *.in)")
     ap.add_argument("--jobs", type=int, default=None, help="동시에 제출할 개수")
     ap.add_argument("--redo", action="store_true", help="결과가 있어도 다시 제출")
+    ap.add_argument("--resubmit", action="store_true", help="제출했지만 결과가 아직 없는 덱도 다시 제출")
     ap.add_argument("--dry-run", action="store_true", help="명령만 보여주고 실행하지 않음")
     a = ap.parse_args(argv)
     try:
@@ -205,7 +232,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"run_{time.strftime('%Y%m%d_%H%M%S')}.log"
     st = run(dirs, ver, sc.get("command") or DEFAULT_COMMAND, a.redo, a.dry_run,
-             a.jobs or int(sc.get("jobs", 1)), a.pattern or cfg["deck"]["pattern"], log_path)
+             a.jobs or int(sc.get("jobs", 1)), a.pattern or cfg["deck"]["pattern"], log_path, a.resubmit)
     print(f"완료: 제출 {st['submitted']}, 실패 {st['failed']}, 건너뜀(결과 있음) {st['skipped']}"
           + (f"  로그 {log_path}" if log_path else ""))
     if st["failed"]:

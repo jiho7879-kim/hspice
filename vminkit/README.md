@@ -17,6 +17,11 @@ python vminkit/start.py --config vminkit/configs/my_node.json
 덱 생성 → PrimeSim 시뮬레이션 → 결과 추출 → 학습 → 평가 → corner → 분석 도구 → GUI 를 모두 번호로 실행한다.
 값을 물으면 Enter 가 [기본값]. 실행 전에 실제 명령(python vminkit/...)을 보여 주므로 아래 CLI 를 외울 필요가 없다.
 
+처음부터 끝까지 한번에: 메뉴 2번 **남은 단계 한번에 진행**. 덱 생성(학습·Vtsat·corner MC) → PrimeSim 제출 → 결과가 다 나올 때까지
+기다림 → 추출 → 학습 → 평가 → corner 보정 순서로, 결과 파일이 없는 단계만 실행한다. 시작 전에 할 일 목록을 보여 주고 묻는다.
+실패하거나 기다리기를 멈추면(Ctrl+C) 거기서 서고, 다시 누르면 남은 곳부터 이어 간다. 제출한 덱은 덱 폴더의
+`.vminkit_submitted` 에 적어 두어 두 번 내지 않는다 (실패한 시뮬레이션을 다시 내려면 PrimeSim 메뉴에서 --resubmit).
+
 ## PrimeSim 배치 실행: 00s_simulate
 
 ```bash
