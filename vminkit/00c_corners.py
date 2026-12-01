@@ -34,6 +34,12 @@
   }
 
 출력: work_dir/00c_corners/corners.json  (GUI 가 읽음, read·write 공통), corners.md
+
+온도별로 따로 뽑을 때 (예: read worst = 125 °C FSG, write worst = -40 °C SFG):
+    python vminkit/00c_corners.py --config ... gen --temp 125      # 덱 VTSAT_T125_<corner>.in
+    python vminkit/00c_corners.py --config ... extract --temp 125  # → 00c_corners/T125/corners.json
+    (-40 °C 는 --temp -40 → VTSAT_Tm40_*, 00c_corners/Tm40/corners.json)
+GUI 는 모델의 temperature_C 와 같은 온도의 corners.json 을 고르고, 없으면 25 °C 공통 파일을 쓴다.
 """
 from __future__ import annotations
 
@@ -85,8 +91,16 @@ def _ccfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return c
 
 
-def deck_name(corner: str) -> str:
-    return f"VTSAT_{corner}.in"
+def temp_tag(t: Optional[float]) -> str:
+    """--temp 125 → 'T125', -40 → 'Tm40', 기본(없음) → ''."""
+    if t is None:
+        return ""
+    v = f"{float(t):g}".replace("-", "m").replace(".", "p")
+    return f"T{v}"
+
+
+def deck_name(corner: str, tag: str = "") -> str:
+    return f"VTSAT_{tag + '_' if tag else ''}{corner}.in"
 
 
 def gen(cfg: Dict[str, Any], force: bool) -> None:
@@ -115,7 +129,7 @@ def gen(cfg: Dict[str, Any], force: bool) -> None:
         todo = [k for k in tpl_mod.todo_keys(v) if k in tpl_mod.tokens(text)]
         if todo:
             raise SystemExit(f"설정에 아직 \"TODO\" 인 값: {', '.join(todo)}")
-        p = out / deck_name(name)
+        p = out / deck_name(name, c.get("_tag", ""))
         if p.exists() and not force:
             raise SystemExit(f"{p} 가 이미 있습니다. 덮어쓰려면 --force")
         p.write_text(tpl_mod.fill(text, v, vdd, f"corners {name}"))
@@ -140,7 +154,7 @@ def extract(cfg: Dict[str, Any]) -> None:
         vt: Dict[str, Dict[str, float]] = {}
         files: Dict[str, str] = {}
         for name in c["names"]:
-            stem = deck_name(name)[:-3]
+            stem = deck_name(name, c.get("_tag", ""))[:-3]
             hits = [h for d in c["sim_dirs"] for h in sorted(Path(d).glob(r["pattern"].format(stem=stem)))]
             if not hits:
                 raise SystemExit(f"{name}: 결과 파일이 없습니다 ({r['pattern'].format(stem=stem)}, "
@@ -169,7 +183,7 @@ def extract(cfg: Dict[str, Any]) -> None:
                "vdd": float(c["vdd"]), "unit": "mV", "corners": corners,
                "vtsat_mV": {k: {kk: round(vv, 3) for kk, vv in v.items()} for k, v in vt.items()},
                "files": files, "warnings": warns, "created": time.strftime("%Y-%m-%d %H:%M:%S")}
-        out = Path(cfg["work_dir"]) / STEP_DIR
+        out = Path(cfg["work_dir"]) / STEP_DIR / c.get("_tag", "")
         out.mkdir(parents=True, exist_ok=True)
         (out / "corners.json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
         write_md(res, cfg, out / "corners.md")
@@ -206,11 +220,17 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("action", choices=["gen", "extract"])
     ap.add_argument("--config", required=True)
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--temp", type=float, default=None,
+                    help="이 온도(°C)로 따로 뽑기. 덱 이름과 출력 폴더에 T<온도> 가 붙는다 (예: 125, -40)")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)
     except ConfigError as e:
         raise SystemExit(f"설정 오류: {e}")
+    if a.temp is not None:
+        cfg.setdefault("corners", {})
+        t = int(a.temp) if float(a.temp).is_integer() else a.temp
+        cfg["corners"] = dict(cfg["corners"], temperature_C=t, _tag=temp_tag(a.temp))
     if a.action == "gen":
         gen(cfg, a.force)
     else:
