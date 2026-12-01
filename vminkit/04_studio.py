@@ -1684,7 +1684,7 @@ if _QT:
             import numpy as np
             from matplotlib.lines import Line2D
             from matplotlib.patches import Rectangle
-            from core.studio_engine import axis_label, axis_title, chip_vmin, effective_vmin
+            from core.studio_engine import axis_label, axis_title, extended_vmin
             if "map" not in self.last:
                 return
             xa, xs, ya, ys, res, cond, z_t = self.last["map"]
@@ -1695,13 +1695,16 @@ if _QT:
                 tgt = None
             key = self.mp_view_keys[max(0, self.mp_view.currentIndex())]
             shape = (len(ys), len(xs))
+            # 그림은 Vop 범위 밖도 z 를 직선 연장해 추정한 값으로 끊김 없이 (fail / ≤ 하한 도 색으로)
+            ext = {n: extended_vmin(r, vb) for n, r in res.items()}
             if key == "__chip__":
-                V, _ = chip_vmin(res, vb)
+                E = np.vstack(list(ext.values()))
+                V = np.where(np.isnan(E).any(axis=0), np.nan, np.max(np.where(np.isnan(E), -np.inf, E), axis=0))
                 title = "chip Vmin = max over modes"
             else:
                 if key not in res:
                     return
-                V = effective_vmin(res[key], vb)
+                V = ext[key]
                 title = f"{self.engine.slots[key].title} Vmin"
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
@@ -1718,8 +1721,17 @@ if _QT:
                                    ec="#C9CFDA", lw=0, zorder=0))
             Vm = np.ma.masked_invalid(V)
             if Vm.count():
-                cf = ax.contourf(XX, YY, Vm, levels=np.linspace(vb[0], vb[1], 17), cmap="RdYlGn_r", alpha=0.92)
-                fig.colorbar(cf, ax=ax, pad=0.01).set_label("Vmin (V)")
+                step = (vb[1] - vb[0]) / 16
+                lo = min(vb[0], np.floor(float(Vm.min()) / step) * step)
+                hi = max(vb[1], np.ceil(float(Vm.max()) / step) * step)
+                cf = ax.contourf(XX, YY, Vm, levels=np.arange(lo, hi + step / 2, step), cmap="RdYlGn_r", alpha=0.92)
+                cb = fig.colorbar(cf, ax=ax, pad=0.01)
+                cb.set_label("Vmin (V)")
+                for v in vb:            # Vop 시뮬레이션 범위 끝 (밖은 z 연장 추정)
+                    if lo < v < hi:
+                        cb.ax.axhline(v, color=C["text"], lw=1.0, ls=(0, (2, 2)))
+                        if float(Vm.min()) < v < float(Vm.max()):
+                            ax.contour(XX, YY, Vm, levels=[v], colors="white", linewidths=0.8, linestyles=":")
             handles = []
             if tgt is not None:
                 if Vm.count() and np.nanmin(V) <= tgt <= np.nanmax(V):
@@ -1728,7 +1740,7 @@ if _QT:
                 handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
-                        Vi = np.ma.masked_invalid(effective_vmin(r, vb).reshape(shape))
+                        Vi = np.ma.masked_invalid(ext[n].reshape(shape))
                         if Vi.count() and Vi.min() <= tgt <= Vi.max():
                             ax.contour(XX, YY, Vi, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
@@ -1738,21 +1750,18 @@ if _QT:
                 if not self.dirty["map"]:
                     self.mp_result.setText(
                         f"<b>목표 {tgt:.3f} V 를 만족하는 면적: {frac:.0%}</b> (격자 {len(xs)}×{len(ys)}).   "
-                        f"[{basis}]   빗금 = Vop {vb[1]:g} V 까지 목표 z 를 못 넘는 영역.   ★ = 현재 조건 (TT).")
-            # 학습 범위 밖 (외삽) 은 흐리게 + 점선 사각형
+                        f"[{basis}]   Vop {vb[0]:g}~{vb[1]:g} V 밖(흰 점선 너머)과 학습 범위 밖(회색 점선 너머)은 "
+                        f"연장 추정이라 참고용.   ★ = 현재 조건 (TT).")
+            # 학습 범위 밖 (외삽) 은 같은 방식으로 계산해 그리고, 경계만 가는 점선으로
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             if xs[0] < txl - 1e-9 or xs[-1] > txh + 1e-9 or ys[0] < tyl - 1e-9 or ys[-1] > tyh + 1e-9:
                 X0, X1, Y0, Y1 = xs[0] + ox, xs[-1] + ox, ys[0] + oy, ys[-1] + oy
                 a0, a1 = max(txl + ox, X0), min(txh + ox, X1)
                 b0, b1 = max(tyl + oy, Y0), min(tyh + oy, Y1)
-                for (rx, ry, rw, rh) in ((X0, Y0, a0 - X0, Y1 - Y0), (a1, Y0, X1 - a1, Y1 - Y0),
-                                         (a0, Y0, a1 - a0, b0 - Y0), (a0, b1, a1 - a0, Y1 - b1)):
-                    if rw > 0 and rh > 0:
-                        ax.add_patch(Rectangle((rx, ry), rw, rh, fc="white", alpha=0.45, ec="none", zorder=3))
-                ax.add_patch(Rectangle((a0, b0), a1 - a0, b1 - b0, fill=False, ec=C["muted"], lw=1.2,
-                                       ls=(0, (2, 2)), zorder=3))
-                handles.append(Line2D([], [], color=C["muted"], lw=1.2, ls=(0, (2, 2)),
-                                      label="학습 범위 (밖 = 외삽, 흐리게)"))
+                ax.add_patch(Rectangle((a0, b0), a1 - a0, b1 - b0, fill=False, ec=C["muted"], lw=1.0,
+                                       ls=(0, (3, 3)), zorder=3))
+                handles.append(Line2D([], [], color=C["muted"], lw=1.0, ls=(0, (3, 3)),
+                                      label="학습 범위 (밖 = 외삽)"))
             if cr is not None:
                 handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp, ox, oy)
             ax.plot([cond[xa] + ox], [cond[ya] + oy], marker="*", ms=15, color="white", mec=C["text"], mew=1.2, zorder=5)
@@ -2293,6 +2302,9 @@ if _QT:
                 df[f"vmin_{n}_V"] = r.vmin
                 df[f"censored_{n}"] = r.censored
             df["vmin_chip_V"] = chip_vmin(res, self.engine.vop_bounds())[0]
+            for n, r in res.items():
+                if r.ext is not None:
+                    df[f"vmin_{n}_extrapolated_V"] = r.ext   # Vop 범위 밖은 z 직선 연장 추정 (그림용)
             df["basis"] = self.last.get("map_corner", ("TT",))[0]
             df.to_csv(p, index=False)
             self.set_status(f"저장: {p}", "ok")
