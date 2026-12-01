@@ -28,7 +28,7 @@
     (00c_corners/T125/corners.json 등)을 먼저 찾고 없으면 00c_corners/corners.json (25 °C).
   - 잔차 = 실측 - 예측 (mu, log sigma), Vop 마다 평균 → "vop" 보정 (논문 방식)
   - local 축에 따라 잔차가 달라지면 작은 GP 를 더한다 ("gp"). 조건 단위 leave-one-out CV 에서
-    vop 보다 10 % 이상 좋을 때만 쓴다. --method vop / gp 로 강제 가능.
+    vop 보다 10 % 이상 좋을 때만 쓴다. 사용자가 고를 것은 없다 (자동).
   - 출력: work_dir/00d_corner_mc/<mode>/correction.pkl (GUI 가 모델 옆에서 자동으로 읽음),
           fit_<mode>.md (보정 전/후 corner Vmin 오차), residuals_<mode>.csv
 
@@ -434,7 +434,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--preview", action="store_true", help="gen: 첫 덱 조건만 보여주고 파일은 안 씀")
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--method", choices=["auto", "vop", "gp"], default="auto")
+    ap.add_argument("--method", choices=["auto", "vop", "gp"], default="auto", help=argparse.SUPPRESS)  # 개발·비교용
     ap.add_argument("--model", default=None, help="fit: model.pkl 경로 (기본 work_dir/02_train/<mode>/model.pkl)")
     a = ap.parse_args(argv)
     try:

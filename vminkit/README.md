@@ -261,7 +261,7 @@ signoff corner(FSG, SFG)를 실제 corner 모델(#CORNER#)로 local MC 해서, �
 잔차(mu, log sigma)만 더한다. 논문 docs/decisions/corner_recalibration_20260709.md 의 채택안(per-corner residual)과 같다.
 - 덱: corner 2 × Vop 5 × local 조건 20 (1번 nominal + Sobol 19, lpu·l_com·l_sk·mpu·m_com·m_sk·WLUD). VTMSKEW = 0.
   기본 폴더 `work_dir/00d_corner_mc/<mode>/decks` (학습 sim_dirs 와 같으면 멈춘다). 설정 `corner_mc` 는 선택.
-- 보정: Vop 별 잔차 평균(논문 방식) + local 조건에 따라 다르면 작은 GP (조건 단위 LOO 로 10 % 이상 좋을 때만).
+- 보정: 논문 방식(Vop 별 잔차) 하나. 잔차가 local 조건에 따라 달라지면 그 차이까지 자동으로 반영한다 (고를 옵션 없음).
   corner 위치는 mode 온도의 `00c_corners/T<온도>/corners.json` (없으면 25 °C 파일).
 - 적용: (cn, pu) 평면에서 TT = 0, corner = 1 로 가중 (TT→corner 직선 위에서는 거리에 비례, 옆으로 멀어지면 0).
   Global 개선 % 로 box 가 줄면 보정도 같은 비율로 준다. `fit_<mode>.md` 에 보정 전/후 corner Vmin 오차가 나온다.
