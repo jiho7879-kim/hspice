@@ -121,19 +121,46 @@ def _nll_and_grad(theta: np.ndarray, X: np.ndarray, t: np.ndarray, alpha: np.nda
     return float(nll), -g
 
 
-def fit_hyper(X: np.ndarray, t: np.ndarray, alpha: np.ndarray, restarts: int, rng) -> Tuple[np.ndarray, float]:
+def fit_hyper(X: np.ndarray, t: np.ndarray, alpha: np.ndarray, restarts: int, rng,
+              log: Optional[Callable[[str], None]] = None, label: str = "",
+              every_s: float = 30.0) -> Tuple[np.ndarray, float]:
+    """L-BFGS-B 로 하이퍼파라미터 찾기. log 를 주면 every_s 초마다 진행 상황(시작점, 반복, 경과)을 찍는다.
+    L-BFGS 는 끝나는 반복 수를 미리 알 수 없어서 %/ETA 대신 반복 수와 개선 정도를 보여 준다."""
     d = X.shape[1]
     lo = np.log([BOUNDS_C[0]] + [BOUNDS_L[0]] * d + [BOUNDS_W[0]])
     hi = np.log([BOUNDS_C[1]] + [BOUNDS_L[1]] * d + [BOUNDS_W[1]])
     starts = [np.log(np.r_[1.0, np.ones(d), 1e-3])] + [rng.uniform(lo, hi) for _ in range(restarts)]
     best = None
-    for th0 in starts:
-        res = minimize(_nll_and_grad, th0, args=(X, t, alpha), jac=True, method="L-BFGS-B",
-                       bounds=list(zip(lo, hi)))
+    t0 = time.time()
+    for k, th0 in enumerate(starts, 1):
+        st = {"it": 0, "nfev": 0, "f": np.inf, "last": time.time()}
+
+        def fun(th, *args, st=st):
+            f, g = _nll_and_grad(th, *args)
+            st["nfev"] += 1
+            st["f"] = min(st["f"], f)
+            return f, g
+
+        def cb(_xk, st=st, k=k):
+            st["it"] += 1
+            if log is not None and time.time() - st["last"] >= every_s:
+                st["last"] = time.time()
+                log(f"    {label} 시작점 {k}/{len(starts)} · 반복 {st['it']} · 계산 {st['nfev']}회 · "
+                    f"-LML {st['f']:.1f} · 경과 {_fmt_s(time.time() - t0)}")
+
+        res = minimize(fun, th0, args=(X, t, alpha), jac=True, method="L-BFGS-B",
+                       bounds=list(zip(lo, hi)), callback=cb)
+        if log is not None and len(starts) > 1:
+            log(f"    {label} 시작점 {k}/{len(starts)} 끝 (반복 {res.nit}, 경과 {_fmt_s(time.time() - t0)})")
         if best is None or res.fun < best.fun:
             best = res
     assert best is not None
     return best.x, -float(best.fun)
+
+
+def _fmt_s(sec: float) -> str:
+    sec = int(sec)
+    return f"{sec // 60}분 {sec % 60:02d}초" if sec >= 60 else f"{sec}초"
 
 
 class _ExactGP:
@@ -230,7 +257,7 @@ class Surrogate:
             log(f"  [{name}] 하이퍼파라미터 찾는 중...")
             t0 = time.time()
             self.theta[col], lml = fit_hyper(Xs[sub], ts[sub, col], self.noise_sd(col)[sub] ** 2 + 1e-10,
-                                             restarts, rng)
+                                             restarts, rng, log=log, label=f"[{name}]")
             hist[name] = [lml]
             log(f"  [{name}] 하이퍼파라미터 {time.time() - t0:.0f}s, log marginal likelihood {lml:.1f}, {_mem()}")
             log(f"  [{name}] 전체 {n}행 최종 모델 만드는 중 (약 {n ** 2 * 8 / 1e9:.1f} GB 필요)...")

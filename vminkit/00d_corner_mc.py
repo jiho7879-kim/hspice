@@ -48,10 +48,21 @@ import argparse
 import csv
 import importlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+# numpy 전에 BLAS 스레드 수 (02_train 과 같음, --threads N, 기본 4)
+_THREADS = "4"
+for _i, _a in enumerate(sys.argv):
+    if _a == "--threads" and _i + 1 < len(sys.argv):
+        _THREADS = sys.argv[_i + 1]
+    elif _a.startswith("--threads="):
+        _THREADS = _a.split("=", 1)[1]
+for _k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_k, _THREADS)
 
 import numpy as np
 
@@ -276,7 +287,13 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
     print(f"[{mode}] 모델 {mp}\n  corner 위치 {cj}")
     for w in warns:
         print(f"  [주의] {w}")
-    surr, meta = Surrogate.load(mp)
+    t0 = time.time()
+    print(f"  [1/3] 메인 모델 불러오기 (보정은 메인 모델을 다시 학습하지 않음. 처음 한 번은 학습 행 수에 따라 "
+          f"수십 초, 그 뒤로는 studio_cache 에서 1초 안팎)")
+    from core.studio_engine import _load_surrogate
+    surr, meta = _load_surrogate(mp, True, lambda m: print(f"        {m}"))
+    print(f"        완료 {time.time() - t0:.0f}s")
+    print(f"  [2/3] corner 위치에서 메인 모델 예측 + 잔차 모델 (corner 마다 local 조건 단위 교차검증)")
     axes = list(meta["axes"])
     vc = int(meta.get("vop_col", len(axes) - 1))
     sig_col = "sigma_robust_mV" if meta.get("sigma_col") == "sigma_robust_mV" else "sigma_mV"
@@ -310,6 +327,7 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
         noise_ls = 1.0 / (2.0 * n)
         L = d[LOCAL_AXES].to_numpy(float)
         groups = d["point"].to_numpy()
+        print(f"    {corner}: 실측 {len(d)}행")
         res = _fit_corner(corner, off, L, d["vop"].to_numpy(), d["r_mu_mV"].to_numpy() * 1e-3,
                           d["r_lsg"].to_numpy(), noise_mu, noise_ls, groups, vops, method)
         models.append(res["model"])
@@ -333,6 +351,7 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
         print(f"  {corner}: 방법 {res['model'].method} (CV RMSE vop / gp: mu {res['cv']['mu'][0]:.2f} / "
               f"{res['cv']['mu'][1]:.2f} mV, log sigma {res['cv']['ls'][0]:.4f} / {res['cv']['ls'][1]:.4f})")
 
+    print(f"  [3/3] 저장 + 리포트 (전체 {time.time() - t0:.0f}s)")
     corr = cc.CornerCorrection(mode, axes, vc, models, width=mc["width"],
                                info={"model": str(mp), "corners_json": str(cj), "dataset": str(dpath),
                                      "created": time.strftime("%Y-%m-%d %H:%M:%S"), "z_target": z})
@@ -367,8 +386,15 @@ def _fit_corner(name, off, L, vop, r_mu, r_ls, n_mu, n_ls, groups, vops, method)
     ug = np.unique(groups)
     err = {"vop": [[], []], "gp": [[], []]}
     loo = {"vop": {}, "gp": {}}
-    for kind in ("vop", "gp") if method != "vop" else ("vop",):
+    kinds = ("vop", "gp") if method != "vop" else ("vop",)
+    total, n_done, t0 = len(kinds) * len(ug), 0, time.time()
+    for kind in kinds:
         for gid in ug:
+            n_done += 1
+            el = time.time() - t0
+            if kind == "gp" and (n_done % 5 == 0 or n_done == total):
+                eta = el / max(n_done - len(ug), 1) * (total - n_done)
+                print(f"      {name} 교차검증 {n_done}/{total} ({100 * n_done / total:.0f} %) · 경과 {el:.0f}s · 남은 약 {eta:.0f}s")
             te = groups == gid
             mdl = build(~te, kind == "gp")
             pm, pl = mdl.residual(L[te], vop[te])
@@ -434,6 +460,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--preview", action="store_true", help="gen: 첫 덱 조건만 보여주고 파일은 안 씀")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--threads", default="4", help="CPU 스레드 수 (기본 4)")
     ap.add_argument("--method", choices=["auto", "vop", "gp"], default="auto", help=argparse.SUPPRESS)  # 개발·비교용
     ap.add_argument("--model", default=None, help="fit: model.pkl 경로 (기본 work_dir/02_train/<mode>/model.pkl)")
     a = ap.parse_args(argv)
