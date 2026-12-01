@@ -129,6 +129,17 @@ def main() -> None:
         assert np.allclose(chip, np.fmax(rd, wr), equal_nan=False)
         assert crossings(np.array([0.0, 1.0]), np.array([0.0, 2.0]), 1.0) == [0.5]
 
+        # Contour 용 연장 Vmin: Vop 범위 안은 vmin 과 같고, 범위 밖도 (기울기가 양이면) 값이 있고 끊김 없이 이어진다
+        ax0 = list(cond)
+        Cx = np.array([[cond[a] for a in ax0]] * 81)
+        Cx[:, ax0.index("cn")] = np.linspace(-250, 250, 81)
+        rr = eng.vmin_batch(eng.slots["read_all"], Cx, ax0, Z)
+        inside = np.isfinite(rr.vmin) & ~rr.censored
+        assert np.allclose(rr.ext[inside], rr.vmin[inside])
+        assert (~inside).any() and np.isfinite(rr.ext).all(), rr.ext
+        assert np.all(rr.ext[rr.censored] <= 0.4 + 1e-9)
+        assert np.max(np.abs(np.diff(rr.ext))) < 0.05          # 범위 경계에서 튀지 않음
+
         # 2D map
         pl = eng.plane(cond, "cn", np.linspace(-60, 60, 7), "pu", np.linspace(-60, 60, 5), Z)
         assert pl["read_all"].vmin.shape == (35,)

@@ -415,6 +415,7 @@ class VminResult:
     censored: np.ndarray      # (N,) bool: 가장 낮은 Vop 에서 이미 목표 z 를 넘음
     lo: Optional[np.ndarray] = None   # 모델 불확도 ±1σ 로 본 Vmin 하한/상한
     hi: Optional[np.ndarray] = None
+    ext: Optional[np.ndarray] = None  # 그림용: Vop 범위 밖도 z 를 Vop 방향 직선 연장해 추정한 Vmin (안쪽은 vmin 과 같음)
 
 
 def status_text(v: float, cens: bool, vlo: float, vhi: float) -> str:
@@ -596,16 +597,19 @@ class Engine:
         n = len(conds)
         vm = np.full(n, np.nan)
         cen = np.zeros(n, bool)
+        ext = np.full(n, np.nan)
         for s in range(0, n, chunk):
             e = min(n, s + chunk)
             mu, _, sg, _ = self._predict(slot, conds[s:e], cond_axes, coarse, False)
             if coarse is not vops:
                 mu = CubicSpline(coarse, mu, axis=1)(vops)
                 sg = np.exp(CubicSpline(coarse, np.log(sg), axis=1)(vops))
-            vm[s:e], cen[s:e] = vmin_from_z(mu / sg, z_target, vops)
+            z = mu / sg
+            vm[s:e], cen[s:e] = vmin_from_z(z, z_target, vops)
+            ext[s:e] = _extend_vmin(z, z_target, vops, vm[s:e], cen[s:e])
             if progress:
                 progress(e / n)
-        return VminResult(vm, cen)
+        return VminResult(vm, cen, ext=ext)
 
     def worst_batch(self, slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], z_target: float,
                     by_mode: Dict[str, Dict[str, Any]], improve_pct: float, vops: Optional[np.ndarray] = None,
@@ -619,7 +623,7 @@ class Engine:
         wc = WORST_CORNER.get(slot.mode)
         offs = [(wc, cs[wc])] if wc in cs else ([("TT", {})] + list(cs.items()))
         vb = self.vop_bounds()
-        Vs, Cs = [], []
+        Vs, Cs, Es = [], [], []
         for i, (_n, off) in enumerate(offs):
             c2 = np.array(conds, float, copy=True)
             for a, v in off.items():
@@ -629,13 +633,16 @@ class Engine:
                                 progress=(lambda f, i=i: progress((i + f) / len(offs))) if progress else None)
             Vs.append(_effective(r, vb))
             Cs.append(r.censored)
+            Es.append(r.ext)
         V = np.vstack(Vs)
+        E = np.vstack(Es)
+        ext = np.where(np.isnan(E).any(axis=0), np.nan, np.max(np.where(np.isnan(E), -np.inf, E), axis=0))
         fail = np.isnan(V).any(axis=0)
         idx = np.argmax(np.where(np.isnan(V), np.inf, V), axis=0)
         vm = V[idx, np.arange(V.shape[1])]
         vm[fail] = np.nan
         cen = np.all(np.vstack(Cs), axis=0)
-        return VminResult(vm, cen), np.array([offs[j][0] for j in idx])
+        return VminResult(vm, cen, ext=ext), np.array([offs[j][0] for j in idx])
 
     def sweep(self, cond: Dict[str, float], axis: str, values: np.ndarray, z_target: float,
               progress: Optional[Callable[[float], None]] = None,
@@ -754,6 +761,35 @@ def _effective(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
     v = res.vmin.copy()
     v[res.censored] = vb[0]
     return v
+
+
+EXT_SPAN = 0.05      # 직선 연장에 쓰는 Vop 끝 구간 (V)
+EXT_MAX = 0.5        # Vop 범위 밖으로 최대 이만큼까지만 연장 (V)
+
+
+def _extend_vmin(z: np.ndarray, z_target: float, vops: np.ndarray, vm: np.ndarray, cen: np.ndarray) -> np.ndarray:
+    """그림(Contour)용 Vmin: Vop 범위 안이면 vm 그대로, 범위 밖(fail / censored)은 z(Vop) 를 끝 구간 기울기로
+    직선 연장해 목표 z 를 지나는 Vop 를 추정 (기울기 ≤ 0 이면 NaN). Vop 범위 밖이라 참고용."""
+    out = vm.astype(float).copy()
+    k = max(1, int(round(EXT_SPAN / max(vops[1] - vops[0], 1e-9)))) if len(vops) > 1 else 1
+    k = min(k, len(vops) - 1)
+    if k < 1:
+        return out
+    fail = np.isnan(vm) & ~cen
+    if fail.any():
+        sl = (z[fail, -1] - z[fail, -1 - k]) / (vops[-1] - vops[-1 - k])
+        v = vops[-1] + (z_target - z[fail, -1]) / np.where(sl > 0, sl, np.nan)
+        out[fail] = np.where(v <= vops[-1] + EXT_MAX, v, np.nan)
+    if cen.any():
+        sl = (z[cen, k] - z[cen, 0]) / (vops[k] - vops[0])
+        v = vops[0] - (z[cen, 0] - z_target) / np.where(sl > 0, sl, np.nan)
+        out[cen] = np.where(v >= vops[0] - EXT_MAX, v, vops[0] - EXT_MAX)
+    return out
+
+
+def extended_vmin(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
+    """Contour 용: Vop 범위 밖도 연장 추정한 Vmin (없으면 effective)."""
+    return res.ext.copy() if res.ext is not None else _effective(res, vb)
 
 
 def effective_vmin(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
