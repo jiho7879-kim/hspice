@@ -220,6 +220,11 @@ python vminkit/04_studio.py                                             # 화면
   (크기·수정 시각·내용 해시 비교). GUI 를 켜 둔 채 `model.pkl`, `correction.pkl`, `corners.json` 이 바뀌어도
   3초 안팎에 알아채고 그 모델 / corner 를 자동으로 다시 불러온다 (그 뒤 [계산] 을 다시 누름).
   `--no-cache` 로 끌 수 있다.
+- GPU: torch 와 CUDA GPU 가 있으면 GP 예측(Contour / sweep / 현재 조건)과 처음 여는 모델의 GP 행렬 계산을 GPU 에서
+  float64 로 한다 (결과는 CPU 와 같음, 차이 < 1e-6 mV). 없으면 numpy CPU. `--device cpu|cuda` 로 고를 수 있고,
+  쓰는 장치는 모델 정보 창과 모델 불러오기 상태줄에 나온다.
+- 속도 확인: `python vminkit/04_studio.py --bench --config node.json` (화면 없이 열기 / 현재 조건 / Contour 25×25 /
+  sweep / 민감도 시간을 출력). 8500행 모델, 4코어 CPU 에서 Contour 25×25 가 모델당 약 1 s.
 
 ## 시험
 
