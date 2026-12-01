@@ -1730,7 +1730,7 @@ if _QT:
                 step = (vb[1] - vb[0]) / 16
                 lo = min(vb[0], np.floor(float(Vm.min()) / step) * step)
                 hi = max(vb[1], np.ceil(float(Vm.max()) / step) * step)
-                cf = ax.contourf(XX, YY, Vm, levels=np.arange(lo, hi + step / 2, step), cmap="RdYlGn_r", alpha=0.92)
+                cf = ax.contourf(XX, YY, Vm, levels=np.arange(lo, hi + step / 2, step), cmap="RdYlGn_r")
                 cb = fig.colorbar(cf, ax=ax, pad=0.01)
                 cb.set_label("Vmin (V)")
                 for v in vb:            # Vop 시뮬레이션 범위 끝 (밖은 z 연장 추정)
@@ -1769,8 +1769,16 @@ if _QT:
                 handles.append(Line2D([], [], color=C["muted"], lw=1.0, ls=(0, (3, 3)),
                                       label="학습 범위 (밖 = 외삽)"))
             if cr is not None:
-                handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp, ox, oy)
+                handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp, ox, oy, grid=(xs, ys, V),
+                                              basis=basis)
             ax.plot([cond[xa] + ox], [cond[ya] + oy], marker="*", ms=15, color="white", mec=C["text"], mew=1.2, zorder=5)
+            from scipy.interpolate import RegularGridInterpolator
+            sv = float(RegularGridInterpolator((ys, xs), V, bounds_error=False, fill_value=np.nan)(
+                [[cond[ya], cond[xa]]])[0])
+            if np.isfinite(sv):
+                ax.annotate(f"{sv:.3f}", (cond[xa] + ox, cond[ya] + oy), xytext=(8, -12), textcoords="offset points",
+                            fontsize=8, fontweight="bold", color=C["text"], zorder=6, annotation_clip=True,
+                            bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C["border"], alpha=0.9))
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0,
                                   label="현재 조건 (TT)" if cr is not None else "현재 조건"))
             ax.legend(handles=handles, loc="upper right", frameon=True, facecolor="white", framealpha=0.85,
@@ -1792,10 +1800,17 @@ if _QT:
             ax.grid(False)
             self.cv_map.draw()
 
-        def _corner_boxes(self, ax, key, xa, ya, cond, cr, sets, imp, ox=0.0, oy=0.0) -> list:
+        def _corner_boxes(self, ax, key, xa, ya, cond, cr, sets, imp, ox=0.0, oy=0.0, grid=None,
+                          basis: str = "TT") -> list:
             """corner box: ★(TT) 주위 FFG-FSG-SSG-SFG 사각형. corner 파일마다 하나 (mode 별 파일이면 mode 색).
-            점 옆 숫자 = 그 corner 점의 Vmin (보기 = chip 이면 그 파일을 쓰는 모드들의 max)."""
+            점 옆 숫자 = 그 점에서 지금 그린 map 값 (색과 같은 값). Worst 기준 map 은 각 점을 TT 로 보고 다시
+            corner 로 옮긴 값이라 box 점의 숫자가 색과 뜻이 달라 숫자는 TT 기준일 때만 쓴다."""
             import numpy as np
+            from scipy.interpolate import RegularGridInterpolator
+            fv = None
+            if grid is not None:
+                gx, gy, GV = grid
+                fv = RegularGridInterpolator((gy, gx), GV, bounds_error=False, fill_value=np.nan)
             from matplotlib.lines import Line2D
             from core.studio_engine import corners_for
             groups: Dict[str, List[str]] = {}
@@ -1822,11 +1837,12 @@ if _QT:
                 col = C["text"] if (len(groups) == 1 or len(members) > 1) else self.colors[members[0]]
                 ax.plot(px + px[:1], py + py[:1], color=col, lw=1.4, ls=(0, (4, 3)), zorder=4, clip_on=True)
                 for c, x, y in zip(order, px, py):
-                    i = cr["names"].index(c)
-                    vs = [cr["vmin"][m][i] for m in members]
-                    v = np.inf if any(np.isnan(vs)) else max(vs)
                     ax.plot([x], [y], "s", ms=7, color="white", mec=col, mew=1.4, zorder=5)
-                    lab = f"{c} {v:.3f}" if np.isfinite(v) else f"{c} fail"
+                    if basis == "TT" and fv is not None:
+                        v = float(fv([[y - oy, x - ox]])[0])      # map 과 같은 값 (색과 일치)
+                        lab = f"{c} {v:.3f}" if np.isfinite(v) else f"{c}"
+                    else:
+                        lab = c
                     ax.annotate(lab, (x, y), xytext=(6, 6), textcoords="offset points", fontsize=8,
                                 fontweight="bold", color=col, zorder=6, annotation_clip=True,
                                 bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C["border"], alpha=0.9))
@@ -1836,9 +1852,16 @@ if _QT:
                                       label=f"Global corner{who}" + (f" @{t:g}°C" if t is not None else "")
                                             + f" (개선 {_fmt(imp, 2)} %)"))
             if not self.dirty["map"]:
-                w = cr["worst"]
-                wv = cr["chip"][cr["names"].index(w)]
-                extra = f"   현재 조건의 worst corner: <b>{w} " + (f"{wv:.3f} V" if np.isfinite(wv) else "fail") + "</b>"
+                parts = []
+                for n in self.engine.slots:
+                    c = cr["worst_of"][n]
+                    v = cr["vmin"][n][cr["names"].index(c)]
+                    vlo = self.engine.vop_bounds()[0]
+                    vt = ("fail" if not np.isfinite(v) else f"≤ {vlo:g} V" if v <= vlo + 1e-9 else f"{v:.3f} V")
+                    parts.append(f"{self.engine.slots[n].title} {c} {vt}")
+                extra = "   현재 조건(★)의 worst corner: <b>" + ",  ".join(parts) + "</b>"
+                if basis == "TT":
+                    extra += "   (box 숫자 = 그 점의 map 값)"
                 self.mp_result.setText(self.mp_result.text() + extra + ("<br>" + "; ".join(notes) if notes else ""))
             return handles
 
