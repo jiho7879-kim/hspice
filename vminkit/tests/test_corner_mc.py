@@ -74,6 +74,7 @@ def main():
         cfg = json.load(open(ROOT / "configs" / "example_node.json", encoding="utf-8"))
         work = tmp / "work"
         cfg["work_dir"] = str(work)
+        cfg.pop("corner_mc", None)
         cfg["deck_template"]["include"] = str(tmp / "inc.tpl")
         vals = cfg["deck_template"]["values"]
         for k, v in list(vals.items()):
