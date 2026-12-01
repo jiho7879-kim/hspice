@@ -1723,21 +1723,17 @@ if _QT:
             fig.clear()
             ax = fig.subplots(1, 1)
             XX, YY = np.meshgrid(xs + ox, ys + oy)
-            ax.add_patch(Rectangle((xs[0] + ox, ys[0] + oy), xs[-1] - xs[0], ys[-1] - ys[0], hatch="////", fill=False,
-                                   ec="#C9CFDA", lw=0, zorder=0))
-            Vm = np.ma.masked_invalid(V)
-            if Vm.count():
-                step = (vb[1] - vb[0]) / 16
-                lo = min(vb[0], np.floor(float(Vm.min()) / step) * step)
-                hi = max(vb[1], np.ceil(float(Vm.max()) / step) * step)
-                cf = ax.contourf(XX, YY, Vm, levels=np.arange(lo, hi + step / 2, step), cmap="RdYlGn_r")
-                cb = fig.colorbar(cf, ax=ax, pad=0.01)
-                cb.set_label("Vmin (V)")
-                for v in vb:            # Vop 시뮬레이션 범위 끝 (밖은 z 연장 추정)
-                    if lo < v < hi:
-                        cb.ax.axhline(v, color=C["text"], lw=1.0, ls=(0, (2, 2)))
-                        if float(Vm.min()) < v < float(Vm.max()):
-                            ax.contour(XX, YY, Vm, levels=[v], colors="white", linewidths=0.8, linestyles=":")
+            # 색은 Vop 범위(예: 0.4~0.8 V) 고정. 위(> 0.8 = 사실상 fail)는 조금 더 진한 빨강, 아래(≤ 0.4)는 진한 초록.
+            # 추정도 못 한 점(NaN, 매우 높은 Vmin)은 fail 로 보고 '위' 색으로 칠한다 → 빈칸·빗금 없음.
+            Vf = np.where(np.isnan(V), vb[1] + 1.0, V)
+            Vm = np.ma.masked_invalid(Vf)
+            import matplotlib.pyplot as _plt
+            cmap = _plt.get_cmap("RdYlGn_r").copy()
+            cmap.set_over("#7A0019")
+            cmap.set_under("#004D25")
+            cf = ax.contourf(XX, YY, Vf, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
+            cb = fig.colorbar(cf, ax=ax, pad=0.01, extend="both")
+            cb.set_label(f"Vmin (V)   (> {vb[1]:g} = fail)")
             handles = []
             if tgt is not None:
                 if Vm.count() and np.nanmin(V) <= tgt <= np.nanmax(V):
@@ -1746,7 +1742,7 @@ if _QT:
                 handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
-                        Vi = np.ma.masked_invalid(ext[n].reshape(shape))
+                        Vi = np.ma.masked_invalid(np.where(np.isnan(ext[n]), vb[1] + 1.0, ext[n]).reshape(shape))
                         if Vi.count() and Vi.min() <= tgt <= Vi.max():
                             ax.contour(XX, YY, Vi, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
@@ -1756,8 +1752,8 @@ if _QT:
                 if not self.dirty["map"]:
                     self.mp_result.setText(
                         f"<b>목표 {tgt:.3f} V 를 만족하는 면적: {frac:.0%}</b> (격자 {len(xs)}×{len(ys)}).   "
-                        f"[{basis}]   Vop {vb[0]:g}~{vb[1]:g} V 밖(흰 점선 너머)과 학습 범위 밖(회색 점선 너머)은 "
-                        f"연장 추정이라 참고용.   ★ = 현재 조건 (TT).")
+                        f"[{basis}]   색 범위 {vb[0]:g}~{vb[1]:g} V (진한 빨강 = {vb[1]:g} V 초과, 사실상 fail).   "
+                        f"학습 범위 밖(회색 점선 너머)은 외삽.   ★ = 현재 조건 (TT).")
             # 학습 범위 밖 (외삽) 은 같은 방식으로 계산해 그리고, 경계만 가는 점선으로
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             if xs[0] < txl - 1e-9 or xs[-1] > txh + 1e-9 or ys[0] < tyl - 1e-9 or ys[-1] > tyh + 1e-9:
@@ -1820,6 +1816,12 @@ if _QT:
                 groups.setdefault(gk, []).append(n)
             k = max(0.0, 1.0 - imp / 100.0)
             handles, notes = [], []
+            vlo, vhi = self.engine.vop_bounds()
+
+            def vtxt(v):
+                if not np.isfinite(v):
+                    return f">{vhi:g}"
+                return f"≤{vlo:g}" if v <= vlo + 1e-9 else f"{v:.3f}"
             for gk, members in groups.items():
                 if key != "__chip__":
                     if key not in members:
@@ -1838,11 +1840,19 @@ if _QT:
                 ax.plot(px + px[:1], py + py[:1], color=col, lw=1.4, ls=(0, (4, 3)), zorder=4, clip_on=True)
                 for c, x, y in zip(order, px, py):
                     ax.plot([x], [y], "s", ms=7, color="white", mec=col, mew=1.4, zorder=5)
-                    if basis == "TT" and fv is not None:
-                        v = float(fv([[y - oy, x - ox]])[0])      # map 과 같은 값 (색과 일치)
-                        lab = f"{c} {v:.3f}" if np.isfinite(v) else f"{c}"
-                    else:
-                        lab = c
+                    lab = c
+                    if c in cr["names"]:
+                        i = cr["names"].index(c)
+                        if key != "__chip__":
+                            v = cr["vmin"][key][i]
+                            lab = f"{c} {vtxt(v)}"
+                        else:
+                            # 그 corner 에서 read / write 중 나쁜 값. 값은 그 값을 결정한 모드의 box 에만 쓴다.
+                            vals = {m: cr["vmin"][m][i] for m in self.engine.slots}
+                            dec = max(vals, key=lambda m: np.inf if np.isnan(vals[m]) else vals[m])
+                            if dec in members:
+                                lab = f"{c} {vtxt(vals[dec])}" + (f" ({self.engine.slots[dec].mode})"
+                                                                   if len(groups) > 1 else "")
                     ax.annotate(lab, (x, y), xytext=(6, 6), textcoords="offset points", fontsize=8,
                                 fontweight="bold", color=col, zorder=6, annotation_clip=True,
                                 bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C["border"], alpha=0.9))
@@ -1860,8 +1870,7 @@ if _QT:
                     vt = ("fail" if not np.isfinite(v) else f"≤ {vlo:g} V" if v <= vlo + 1e-9 else f"{v:.3f} V")
                     parts.append(f"{self.engine.slots[n].title} {c} {vt}")
                 extra = "   현재 조건(★)의 worst corner: <b>" + ",  ".join(parts) + "</b>"
-                if basis == "TT":
-                    extra += "   (box 숫자 = 그 점의 map 값)"
+                extra += "   (box 숫자 = 그 corner 에서 read / write 중 나쁜 Vmin)"
                 self.mp_result.setText(self.mp_result.text() + extra + ("<br>" + "; ".join(notes) if notes else ""))
             return handles
 
