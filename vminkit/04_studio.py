@@ -815,16 +815,22 @@ if _QT:
             withc = [sl for sl in self.engine.slots.values() if sl.corr is not None]
             self.cb_corr = None
             if withc:
-                self.cb_corr = QW.QCheckBox("MC corner 보정 사용")
-                self.cb_corr.setChecked(self.engine.use_corr)
                 info = []
                 for sl in withc:
                     names = ", ".join(getattr(k, "name", "?") for k in getattr(sl.corr, "corners", []))
                     info.append(f"{sl.title}: {names}")
+                row = QW.QHBoxLayout()
+                row.addWidget(_lab("MC corner 보정"))
+                self.cb_corr = QW.QComboBox()
+                self.corr_keys = ["worst", "on", "off"]
+                self.cb_corr.addItems(["worst (보정 전/후 중 나쁜 쪽)", "항상 보정", "끔"])
+                self.cb_corr.setCurrentIndex(self.corr_keys.index(self.engine.corr_mode))
                 self.cb_corr.setToolTip("실제 corner MC 로 구한 잔차를 GP 예측에 더합니다 (TT 에서 0, corner 쪽으로 커짐).\n"
+                                        "worst: 점마다 보정 전/후 중 z 가 낮은 쪽을 써서 Vmin 이 둘 중 높은 값이 됩니다.\n"
                                         + "\n".join(info))
-                self.cb_corr.toggled.connect(self._on_corr)
-                l.addWidget(self.cb_corr)
+                self.cb_corr.currentIndexChanged.connect(lambda i: self._on_corr(self.corr_keys[i]))
+                row.addWidget(self.cb_corr, 1)
+                l.addLayout(row)
                 l.addWidget(_lab("corner 보정 적용됨  ·  " + ";  ".join(info), "subtle", wrap=True))
             self._update_corner_label()
 
@@ -860,8 +866,8 @@ if _QT:
             self._sync_basis()
             self._update_abs_box()
 
-        def _on_corr(self, on: bool) -> None:
-            self.engine.use_corr = bool(on)
+        def _on_corr(self, mode: str) -> None:
+            self.engine.corr_mode = mode
             self._mark_pending()
             self._mark_stale_tabs()
 

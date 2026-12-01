@@ -191,7 +191,8 @@ python vminkit/04_studio.py                                             # 화면
   파일을 쓰고 경고한다.
 - signoff corner 보정: `work_dir/00d_corner_mc/<mode>/correction.pkl` (00d_corner_mc.py) 이 있으면 모델을 열 때 읽어
   GP 예측 μ, σ 에 corner MC 잔차를 더한다 (TT 에서 0, corner 쪽으로 선형, Global 개선 % 만큼 줄어듦, 불확도는 그대로).
-  왼쪽 Global corner 아래 [MC corner 보정 사용] 으로 끌 수 있다. 파일이 없으면 보정 없이 동작.
+  왼쪽 Global corner 아래 [MC corner 보정] 에서 고른다: worst (기본, 점마다 보정 전/후 중 z 가 낮은 쪽 → Vmin 은
+  둘 중 높은 값), 항상 보정, 끔. 파일이 없으면 보정 없이 동작.
 - 계산은 버튼을 눌렀을 때만: 왼쪽 [계산] = 현재 조건 Vmin 탭, sweep / Contour / 민감도 탭은 각자의 [계산].
   탭을 바꾸거나 기준을 바꿔도 자동으로 계산하지 않는다 (결과가 낡으면 안내 표시).
 - 속도: 여러 조건 Vmin 은 GP 를 Vop 9 점에서만 계산하고 Vop 방향 cubic spline 으로 5 mV 격자에 펴서 찾고

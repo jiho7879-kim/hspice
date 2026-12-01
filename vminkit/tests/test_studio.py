@@ -222,17 +222,26 @@ def main() -> None:
         class _StubCorr:
             corners = [type("C", (), {"name": "FSG"})()]
 
+            def __init__(self, d):
+                self.d = d
+
             def apply(self, X, mu, sg):
-                return mu + 0.010, sg
+                return mu + self.d, sg
 
         sw = eng.slots["write_all"]
         base_c = eng.curves(sw, cond, Z)
-        sw.corr = _StubCorr()
+        sw.corr = _StubCorr(0.010)            # 좋아지는 보정
         assert "corner 보정 적용됨 (FSG)" in sw.summary()
+        assert eng.corr_mode == "worst"
+        assert np.allclose(eng.curves(sw, cond, Z)["mu"], base_c["mu"])          # worst: 보정 전이 나쁨 → 그대로
+        eng.corr_mode = "on"
         assert np.allclose(eng.curves(sw, cond, Z)["mu"] - base_c["mu"], 10.0)
-        eng.use_corr = False
+        eng.corr_mode = "off"
         assert np.allclose(eng.curves(sw, cond, Z)["mu"], base_c["mu"])
-        eng.use_corr = True
+        eng.corr_mode = "worst"
+        sw.corr = _StubCorr(-0.010)           # 나빠지는 보정 → worst 는 보정 후
+        r_w = eng.curves(sw, cond, Z)
+        assert np.allclose(r_w["mu"] - base_c["mu"], -10.0) and r_w["vmin"] >= base_c["vmin"]
         sw.corr = None
 
         # 빠른 평균(스레드, 행렬곱 거리) = Surrogate.predict, Vop 9점 + spline Vmin ≈ 촘촘한 직접 계산
