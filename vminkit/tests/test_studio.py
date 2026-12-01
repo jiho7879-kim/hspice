@@ -190,22 +190,57 @@ def main() -> None:
         cv100 = eng.corner_vmin(cond, by_mode, 100.0, Z)
         for v in cv100["vmin"].values():
             assert np.allclose(v, v[0])
-        # worst 기준 sweep 는 TT 보다 항상 같거나 높고, 그 값은 corner 점 직접 계산의 max 와 같다
+        # worst corner 는 모드별로 고정: read = FSG, write = SFG. sweep / plane 값 = 그 corner 점 직접 계산
         ax = list(cond)
+        assert cv["worst_of"] == {"read_all": "FSG", "write_all": "SFG"}
         sw_w = eng.sweep(cond, "sk", np.array([0.0]), Z, by_mode=by_mode, improve_pct=0.0)
-        sw_t = eng.sweep(cond, "sk", np.array([0.0]), Z)
-        for n in eng.slots:
-            assert sw_w[n].vmin[0] >= sw_t[n].vmin[0] - 1e-9
-            pts = eng.corner_points(cond, corners_for(by_mode, eng.slots[n].mode), 0.0)
-            direct = eng.vmin_batch(eng.slots[n], np.array([[p[a] for a in ax] for _, p in pts]), ax, Z)
-            assert abs(sw_w[n].vmin[0] - np.nanmax(effective_vmin(direct, eng.vop_bounds()))) < 1e-9
+        for n, wc in (("read_all", "FSG"), ("write_all", "SFG")):
+            p = dict(eng.corner_points(cond, d["corners"], 0.0))[wc]
+            direct = eng.vmin_batch(eng.slots[n], np.array([[p[a] for a in ax]]), ax, Z)
+            assert abs(sw_w[n].vmin[0] - effective_vmin(direct, eng.vop_bounds())[0]) < 1e-9
+            assert abs(cv["vmin"][n][cv["names"].index(wc)] - effective_vmin(direct, eng.vop_bounds())[0]) < 1e-9
         res, which = eng.worst_batch(eng.slots["read_all"], np.array([[cond[a] for a in ax]]), ax, Z, by_mode, 0.0)
-        assert which[0] in ("SSG", "SFG")
+        assert list(which) == ["FSG"]
         pl_w = eng.plane(cond, "cn", np.linspace(-30, 30, 3), "pu", np.linspace(-30, 30, 3), Z,
                          by_mode=by_mode, improve_pct=50.0)
-        pl_t = eng.plane(cond, "cn", np.linspace(-30, 30, 3), "pu", np.linspace(-30, 30, 3), Z)
-        assert all(np.all(np.nan_to_num(pl_w[n].vmin, nan=9) >= np.nan_to_num(pl_t[n].vmin, nan=9) - 1e-9)
-                   for n in eng.slots)
+        assert pl_w["write_all"].vmin.shape == (9,)
+
+        # 빠른 평균(스레드, 행렬곱 거리) = Surrogate.predict, Vop 9점 + spline Vmin ≈ 촘촘한 직접 계산
+        s0 = eng.slots["read_all"]
+        Xq = s0.surr.x_train[:300] + 0.003
+        from core.studio_engine import _FastMean
+        mu_f, sg_f = _FastMean(s0.surr)(Xq)
+        mu_r, _, sg_r, _ = s0.surr.predict(Xq, with_std=False)
+        assert np.allclose(mu_f, mu_r, atol=1e-12) and np.allclose(sg_f, sg_r, rtol=1e-12)
+        C = np.array([[cond[a] for a in ax]] * 40)
+        C[:, ax.index("cn")] = np.linspace(-60, 60, 40)
+        fine = eng.vop_grid()
+        for s1 in eng.slots.values():
+            mu, _, sg, _ = eng._predict(s1, C, ax, fine, False)
+            from core.vmin import vmin_from_z
+            v_ref, _ = vmin_from_z(mu / sg, Z, fine)
+            v_new = eng.vmin_batch(s1, C, ax, Z).vmin
+            ok = np.isfinite(v_ref)
+            assert np.array_equal(ok, np.isfinite(v_new)) and np.nanmax(np.abs(v_ref - v_new)[ok]) < 5e-4
+
+        # 온도별 corner 파일: 모델 온도(read 125°C, write -40°C)와 같은 파일을 쓴다
+        for t, sub, dcn in ((125, "T125", -40.0), (-40, "Tm40", 40.0)):
+            cj2 = dict(cj, temperature_C=t)
+            cj2["corners"] = {k: dict(v, cn=v["cn"] + (dcn if k == "FSG" else 0.0)) for k, v in cj["corners"].items()}
+            (cdir / sub).mkdir()
+            (cdir / sub / "corners.json").write_text(json.dumps(cj2))
+        sets = {f"{x['mode']}@{x['temperature_C']}": x for x in map(load_corners, find_corners(found))}
+        assert len(sets) == 3
+        from core.studio_engine import pick_corner_set
+        assert pick_corner_set(sets, "read", 125.0)["temperature_C"] == 125
+        assert pick_corner_set(sets, "write", -40.0)["temperature_C"] == -40
+        assert pick_corner_set(sets, "read", 85.0)["temperature_C"] == 125       # 같은 온도 없으면 가까운 온도
+        assert pick_corner_set(sets, "read", 30.0)["temperature_C"] == 25
+        cvt = eng.corner_vmin(cond, sets, 0.0, Z)
+        assert cvt["worst_of"] == {"read_all": "FSG", "write_all": "SFG"}
+        for sub in ("T125", "Tm40"):
+            (cdir / sub / "corners.json").unlink()
+            (cdir / sub).rmdir()
 
         # 화면 (PySide6 와 DISPLAY 가 있을 때만. 화면 없는 서버: QT_QPA_PLATFORM=offscreen)
         if (os.environ.get("DISPLAY") or os.environ.get("QT_QPA_PLATFORM")) and \
@@ -234,8 +269,8 @@ def gui_smoke(found) -> None:
         return False
     assert wait(lambda: not win.busy and win.rows)
     assert win.kpi["read_all"]["val"].text().endswith("V")
-    assert "*" in win.corner_sets, win.corner_sets          # 00c_corners/corners.json 자동으로
-    assert win.corner_table.rowCount() == 3 and win.corner_table.columnCount() == 6
+    assert list(win.corner_sets) == ["*@25"], win.corner_sets   # 00c_corners/corners.json 자동으로
+    assert win.corner_table.rowCount() == 2 and win.corner_table.columnCount() == 6
     before = win.kpi["read_all"]["val"].text()
     win.rows["cn"].set_value(50)              # 슬라이더만 움직이면 계산하지 않는다
     for _ in range(30):
@@ -262,7 +297,10 @@ def gui_smoke(found) -> None:
     win.set_pgpd(False)
     assert "sk" in win.rows
     win.set_basis("worst")
-    assert win.basis == "worst" and "worst corner" in win.kpi["read_all"]["sub"].text()
+    assert win.pending                        # 기준만 바꾸면 계산하지 않는다
+    win.apply_conditions()
+    assert win.basis == "worst" and "worst corner = <b>FSG" in win.kpi["read_all"]["sub"].text()
+    assert "SFG" in win.kpi["write_all"]["sub"].text()
     assert all(bw.isChecked() for _, bw in win.basis_btns)
     for i in range(5):
         win.tabs.setCurrentIndex(i)
@@ -278,7 +316,12 @@ def gui_smoke(found) -> None:
     xl = win.cv_map.fig.axes[0].get_xlim()
     assert abs(xl[0] - (305 - 100)) < 1e-6 and abs(xl[1] - 405) < 1e-6, xl   # 절대 Vt 축
     assert win.last["map_corner"][0] != "TT"
-    win.tabs.setCurrentIndex(1)
+    win.tabs.setCurrentIndex(1)               # 탭을 바꿔도 계산하지 않는다
+    for _ in range(60):
+        app.processEvents()
+        QtCore_sleep(10)
+    assert not win.busy and "sweep" not in win.last
+    win.run_sweep()
     assert wait(lambda: not win.busy and win.last.get("sweep_basis", "TT") != "TT")
     win.set_basis("tt")
     assert win.basis == "tt"
