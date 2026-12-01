@@ -209,6 +209,8 @@ def m_sim(c: str, cfg) -> None:
         return
     if yes("결과가 이미 있는 덱도 다시 돌릴까요 (--redo)?", False):
         a.append("--redo")
+    elif yes("제출했지만 결과가 아직 없는 덱도 다시 낼까요 (--resubmit, 시뮬레이션이 실패했을 때)?", False):
+        a.append("--resubmit")
     run("00s_simulate.py", a)
 
 
@@ -343,8 +345,84 @@ def m_status(c: str, cfg) -> None:
             print(f"  · {m} 덱 폴더 {d}: 덱 {n}개, 결과 파일 {r}개")
 
 
+def wait_sims(cfg, dirs: List[Path]) -> bool:
+    """모든 덱에 결과가 생길 때까지 기다린다. → True 면 다음 단계로."""
+    import time
+    from core.pipeline import deck_status
+    pat = cfg["deck"]["pattern"]
+    every = ask("결과 확인 간격 (초)", 300, int)
+    stall_min = ask("결과가 이 시간(분) 동안 하나도 안 늘면 물어보기", 60, int)
+    print("기다리는 중... (Ctrl+C 로 멈춤. 나중에 '남은 단계 한번에 진행'을 다시 누르면 이어서 함)")
+    last, last_t = -1, time.time()
+    while True:
+        st = [deck_status(d, pat) for d in dirs]
+        done, total = sum(x["done"] for x in st), sum(x["decks"] for x in st)
+        print(f"  {time.strftime('%H:%M:%S')}  결과 {done}/{total}  "
+              + "  ".join(f"{d.name} {x['done']}/{x['decks']}" for d, x in zip(dirs, st)))
+        if total and done >= total:
+            return True
+        if done > last:
+            last, last_t = done, time.time()
+        elif time.time() - last_t > stall_min * 60:
+            i = choose(f"{stall_min}분 동안 새 결과가 없습니다 (시뮬레이션 실패나 큐 대기일 수 있음)",
+                       ["계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)", "여기서 멈추기"], default=0)
+            if i == 0:
+                last_t = time.time()
+            elif i == 1:
+                return True
+            else:
+                return False
+        time.sleep(every)
+
+
+def m_all(c: str, cfg) -> None:
+    """진행 순서대로 안 끝난 단계만 한번에."""
+    from core.pipeline import build_plan, corners_enabled
+    steps = build_plan(cfg, c)
+    todo = []
+    print("\n진행 순서와 상태 (✓ 끝남, ○ 할 일)")
+    grp = None
+    for s in steps:
+        ok = s.done()
+        if s.group != grp:
+            grp = s.group
+            print(f"  [{grp}]")
+        print(f"    {'✓' if ok else '○'} {s.label}")
+        if not ok:
+            todo.append(s)
+    if not corners_enabled(cfg):
+        print("  (설정에 corners.template 파일이 없어 corner 단계는 뺐습니다)")
+    if not todo:
+        print("\n모든 단계가 끝나 있습니다. 다시 하려면 단계별 메뉴에서 실행하세요.")
+        return
+    print(f"\n할 일 {len(todo)}개를 위 순서대로 실행합니다. 실패하면 거기서 멈춥니다.")
+    if not yes("진행할까요?", True):
+        return
+    for s in todo:
+        if s.done():          # 앞 단계가 같이 끝냈을 수 있음
+            continue
+        print(f"\n=== {s.group}: {s.label} ===")
+        rc = run(s.script, s.args)
+        if rc != 0:
+            print(f"\n'{s.label}' 에서 멈췄습니다. 위 메시지를 확인하고 고친 뒤 다시 '남은 단계 한번에 진행'을 누르세요.")
+            return
+        if s.sim_dirs and not s.done():
+            try:
+                if not wait_sims(cfg, s.sim_dirs):
+                    print("\n멈췄습니다. 시뮬레이션이 끝나면 다시 '남은 단계 한번에 진행'을 누르세요.")
+                    return
+            except KeyboardInterrupt:
+                print("\n기다리기를 멈췄습니다. 시뮬레이션이 끝나면 다시 '남은 단계 한번에 진행'을 누르세요.")
+                return
+    print("\n모두 끝났습니다. 결과 확인:")
+    m_status(c, cfg)
+    print("  리포트: 01_extract/qc_<mode>.md, 03_evaluate/<mode>/eval.md, 00d_corner_mc/<mode>/fit_<mode>.md\n"
+          "  GUI: 메인 메뉴의 'GUI 실행'")
+
+
 MENU = [
     ("현황 보기 (어디까지 했는지)", m_status),
+    ("남은 단계 한번에 진행 (덱 생성 → 시뮬레이션 → 추출 → 학습 → 평가 → corner 보정)", m_all),
     ("덱 생성 (00_gen_decks)", m_gen),
     ("PrimeSim 시뮬레이션 실행 (primesim_sub 배치)", m_sim),
     ("결과 추출 + QC (01_extract)", m_extract),
