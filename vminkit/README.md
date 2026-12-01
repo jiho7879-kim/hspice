@@ -13,7 +13,7 @@
 | 1. 데이터 추출 | `01_extract.py` | 완료 |
 | 2. 학습 | `02_train.py` | 완료 |
 | 3. 평가 | `03_evaluate.py` | 완료 |
-| 4. 활용 (GUI) | `04_studio.py` | 예정 |
+| 4. 활용 (GUI) | `04_studio.py` | 완료 |
 
 ## 준비
 
@@ -128,12 +128,38 @@ python vminkit/03_evaluate.py --config vminkit/configs/my_node.json --mode read
   `holdout_predictions.csv`.
 - 괜찮으면 `02_train.py --holdout 0 --tag all` 로 전체 데이터 모델을 만들어 4단계에서 쓴다.
 
+## 4단계: 활용 (GUI, Vmin Studio)
+
+```bash
+python vminkit/04_studio.py --config vminkit/configs/my_node.json        # 그 노드의 02_train 모델을 찾아 연다
+python vminkit/04_studio.py --model work/my_node/02_train/read_all/model.pkl work/my_node/02_train/write_all/model.pkl
+python vminkit/04_studio.py                                             # 화면에서 모델 열기
+```
+
+- tkinter(Python 표준) + matplotlib 만 쓴다. 추가 설치 없음. 리눅스 서버에서는 X11 화면(MobaXterm, `ssh -X`, VNC)
+  에서 실행한다. `tkinter` 가 없다는 오류가 나면 OS 패키지(`python38-tkinter` / `python3.8-tk`)가 필요하다.
+- 축 이름·개수, 학습 범위, Vop, 기본 z 목표는 모델 `meta`(02_train 이 저장)에서 자동으로 온다. 노드나 축이 달라도
+  코드를 고칠 필요가 없다. 설정으로 열면 mode 마다 `_all`(전체 데이터 모델)을 기본으로 고른다.
+- 왼쪽: 수율 목표(array Mb + yield → z, 또는 z 직접 입력)와 축별 슬라이더/입력칸. 슬라이더 끝 = 학습 데이터 범위,
+  범위 밖 값은 입력은 되지만 "외삽"으로 표시된다.
+- 탭
+  - 예측: 모드별 Vmin(모델 불확도 ±1σ 범위 포함), 칩 Vmin(= 모드 중 가장 높은 값, 어느 모드가 결정하는지),
+    mu / sigma / z 의 Vop 곡선. 조건을 바꾸면 바로 갱신된다.
+  - 1축 sweep: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
+  - 2D map: 두 축 평면의 Vmin 지도와 목표 Vmin 경계, 모드별 한계선, 만족 면적.
+  - 민감도: 축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin 변화 (tornado).
+  - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
+- Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.
+  가장 낮은 Vop 에서 이미 목표 z 를 넘으면 `≤ 0.40 V`, 가장 높은 Vop 에서도 못 넘으면 `> 0.80 V` 로 표시한다.
+- 그림(PNG/PDF/SVG), 곡선·sweep·map CSV, 조건(json) 저장/불러오기가 있다. 계산부는 `core/studio_engine.py`.
+
 ## 시험
 
 ```bash
 python vminkit/tests/test_gen_decks.py  # 논문 조건과 일치, 덱 생성 → 추출까지 이어지는지
 python vminkit/tests/test_extract.py    # 가짜 PrimeSim 덱 60개로 끝까지 실행
 python vminkit/tests/test_train.py      # 해석식 가짜 데이터로 학습 → 저장 → 불러오기
+python vminkit/tests/test_studio.py     # 가짜 read/write 모델로 Vmin·sweep·map·민감도·일괄 예측 (DISPLAY 있으면 화면도)
 ```
 
 ## 덱 수 줄이기 평가 (선택)
