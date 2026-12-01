@@ -125,9 +125,86 @@ class ModelSlot:
                 f"{m.get('created', '')}")
 
 
-def load_model(path: str | Path) -> ModelSlot:
+CACHE_VERSION = 1
+
+
+def _cache_dir(path: Path) -> Path:
+    """모델 옆 studio_cache/ (쓸 수 없으면 ~/.cache/vminkit_studio/<해시>/)."""
+    d = path.parent / "studio_cache"
+    try:
+        d.mkdir(exist_ok=True)
+        probe = d / ".w"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return d
+    except OSError:
+        import hashlib
+        h = hashlib.sha1(str(path).encode("utf-8")).hexdigest()[:16]
+        d = Path.home() / ".cache" / "vminkit_studio" / h
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+
+def _load_surrogate(path: Path, cache: bool, log: Callable[[str], None]) -> Tuple[Surrogate, Dict[str, Any]]:
+    """Surrogate.load 와 같은 결과. 다만 최종 GP 의 Cholesky 인수(L)와 a = K⁻¹t 를 처음 열 때
+    studio_cache/ 에 저장해 두고, 다음부터는 다시 계산하지 않고 읽기만 한다
+    (8500행이면 출력당 0.58 GB 파일, 여는 데 1초 안팎).
+    model.pkl 이 바뀌면(크기·수정 시각) 캐시를 다시 만든다."""
+    import pickle
+
+    from . import gp as gpmod
+    with open(path, "rb") as f:
+        st = pickle.load(f)
+    if st.get("backend") != gpmod.BACKEND or st.get("bundle_version") != gpmod.BUNDLE_VERSION:
+        raise ValueError(f"{path}: 모델 형식이 다릅니다. 02_train.py 로 다시 학습하세요.")
+    s = Surrogate()
+    s.x_train, s.y_train, s.y_noise = st["x_train"], st["y_train"], st["y_noise"]
+    s.scaler.mean_, s.scaler.std_ = st["scaler_mean"], st["scaler_std"]
+    s.t_mean, s.t_std = np.asarray(st["t_mean"]), np.asarray(st["t_std"])
+    s.theta = [np.asarray(t) for t in st["theta"]]
+    n = len(s.x_train)
+    stat = path.stat()
+    key = {"v": CACHE_VERSION, "bundle": gpmod.BUNDLE_VERSION, "size": stat.st_size,
+           "mtime": int(stat.st_mtime), "n": n}
+    cdir = _cache_dir(path) if cache else None
+    ok = False
+    if cdir is not None and (cdir / "key.json").exists():
+        try:
+            ok = json.loads((cdir / "key.json").read_text()) == key
+        except Exception:
+            ok = False
+    for col, nm in ((0, "mu"), (1, "sigma")):
+        if ok:
+            try:
+                L = np.load(cdir / f"L_{nm}.npy")   # mmap 은 예측 때마다 복사가 생겨 오히려 느림
+                a = np.load(cdir / f"a_{nm}.npy")
+                c, ls, _w = s._parts(col)
+                g = gpmod._ExactGP.__new__(gpmod._ExactGP)
+                g.X, g.c, g.ls, g.L, g.a = s.scaler.transform(s.x_train), c, ls, L, a
+                s.models[col] = g
+                log(f"{path.parent.name}: {nm} 캐시에서 열기")
+                continue
+            except Exception:
+                ok = False
+        log(f"{path.parent.name}: {nm} GP 행렬 계산 중 ({n:,}행, 처음 한 번만)")
+        s.models[col] = s._final(col)
+        if cdir is not None:
+            try:
+                for arr, fn in ((s.models[col].L, f"L_{nm}.npy"), (s.models[col].a, f"a_{nm}.npy")):
+                    tmp = cdir / (fn + ".tmp")
+                    with open(tmp, "wb") as f:
+                        np.save(f, arr)
+                    tmp.replace(cdir / fn)
+            except OSError:
+                cdir = None
+    if cdir is not None and not ok:
+        (cdir / "key.json").write_text(json.dumps(key))
+    return s, st["meta"]
+
+
+def load_model(path: str | Path, cache: bool = True, log: Optional[Callable[[str], None]] = None) -> ModelSlot:
     path = Path(path).expanduser().resolve()
-    surr, meta = Surrogate.load(path)
+    surr, meta = _load_surrogate(path, cache, log or (lambda m: None))
     cols = list(meta["axes"])
     vc = int(meta.get("vop_col", len(cols) - 1))
     axes = [c for i, c in enumerate(cols) if i != vc]
@@ -264,7 +341,12 @@ class Engine:
         vops = self.vop_grid() if vops is None else np.asarray(vops, float)
         ax = list(cond.keys())
         c = np.array([[cond[a] for a in ax]], float)
-        mu, mu_sd, sg, sg_sd = (a[0] for a in self._predict(slot, c, ax, vops, True))
+        # 평균은 촘촘한 격자, 불확도(std)는 성긴 격자(최대 9점)에서 구해 보간한다.
+        # std 는 학습 행 수² 의 삼각 풀이라 8500행에서 81점이면 0.3 s 가 넘어 슬라이더가 끊긴다.
+        mu, _, sg, _ = (a[0] for a in self._predict(slot, c, ax, vops, False))
+        coarse = np.linspace(vops[0], vops[-1], min(len(vops), 9))
+        _, msd_c, _, ssd_c = (a[0] for a in self._predict(slot, c, ax, coarse, True))
+        mu_sd, sg_sd = np.interp(vops, coarse, msd_c), np.interp(vops, coarse, ssd_c)
         z = mu / sg
         # 불확도: mu 가 1σ 낮고 sigma 가 1σ 큰 쪽(비관) / 반대(낙관)
         z_pes = (mu - mu_sd) / (sg + sg_sd)

@@ -86,6 +86,18 @@ def main() -> None:
         eng = Engine()
         for p in found:
             eng.add(load_model(p))
+        # GP 행렬 캐시: 두 번째는 캐시에서 열고, 결과는 Surrogate.load 와 똑같아야 한다
+        assert (found[0].parent / "studio_cache" / "key.json").exists()
+        msgs = []
+        again = load_model(found[0], log=msgs.append)
+        assert all("캐시" in m for m in msgs) and len(msgs) == 2, msgs
+        ref, _ = Surrogate.load(found[0])
+        Xq = ref.x_train[:7] + 0.01
+        for x, y in zip(again.surr.predict(Xq), ref.predict(Xq)):
+            assert np.allclose(x, y, rtol=0, atol=1e-12)
+        msgs = []
+        load_model(found[0], cache=False, log=msgs.append)
+        assert all("계산" in m for m in msgs), msgs
         assert eng.axes() == MODEL_AXES
         assert eng.vop_bounds() == (0.4, 0.8)
         cond = {a: eng.default_value(a) for a in eng.axes()}
