@@ -433,6 +433,11 @@ if _QT:
             self.t_poll.start()
             self.t_tick = self._timer(1000, False, self._tick)
             self.t_tick.start()
+            # 모델 / correction.pkl / corners.json 이 바뀌면 (재학습 등) 자동으로 다시 불러온다
+            self._watch: Dict[str, Any] = {}
+            self._watch_pending: Dict[str, Any] = {}
+            self.t_watch = self._timer(3000, False, self._check_files)
+            self.t_watch.start()
             self._rebuild()
 
         def _timer(self, ms: int, single: bool, fn: Callable) -> "QtCore.QTimer":
@@ -1670,10 +1675,14 @@ if _QT:
             cond, z_t = self.cond(), self.z_target()
             bm, imp, basis = self._by_mode(), self.improve, self._basis_text()
             sets = dict(self.corner_sets)
-            rows = n * n * len(self.engine.slots) * ((1 + max(len(d["corners"]) for d in sets.values())) if bm else 1)
+            rows = n * n * len(self.engine.slots)
 
             def work(p):
-                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, p, by_mode=bm, improve_pct=imp)
+                # map 은 기준(TT / Worst)과 상관없이 '그 (x, y) 점 자체' 의 Vmin. corner box 점의 값(= 그 corner 의
+                # Vtsat 으로 구한 cn, pu 에서 예측한 Vmin)과 같은 점·같은 계산이라 색과 숫자가 맞는다.
+                # (예전 Worst map 은 각 점을 TT 로 보고 worst corner 만큼 한 번 더 옮긴 값이라 box 위에서 corner 가
+                #  두 번 적용되어 색이 숫자보다 훨씬 나빴다.)
+                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, p)
                 cr = self.engine.corner_vmin(cond, sets, imp, z_t) if sets else None
                 return res, cr
             self._run(f"Contour ({basis}, {rows:,} 조건)", work,
@@ -1715,7 +1724,8 @@ if _QT:
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
             if basis != "TT":
-                title = title + "  [worst corner: read FSG / write SFG]"
+                title = title + "  [★ 숫자 = worst corner: read FSG / write SFG]"
+            self.last["map_V"] = (key, V)          # 지금 그린 값 (색) — 검증용
             # 절대 Vt: corners.json 의 TT Vtsat 을 더해 그린다 (계산은 shift 그대로)
             ref = self._tt_abs() if (self.mp_abs.isEnabled() and self.mp_abs.isChecked()) else {}
             ox, oy = ref.get(xa, 0.0), ref.get(ya, 0.0)
@@ -1771,8 +1781,15 @@ if _QT:
             from scipy.interpolate import RegularGridInterpolator
             sv = float(RegularGridInterpolator((ys, xs), V, bounds_error=False, fill_value=np.nan)(
                 [[cond[ya], cond[xa]]])[0])
-            if np.isfinite(sv):
-                ax.annotate(f"{sv:.3f}", (cond[xa] + ox, cond[ya] + oy), xytext=(8, -12), textcoords="offset points",
+            stxt = f"{sv:.3f}" if np.isfinite(sv) else ""
+            if basis != "TT" and cr is not None:
+                # Worst 기준: ★ 옆에 worst corner (read FSG / write SFG) 의 Vmin. 그 값은 box 의 그 corner 점 색과 같다.
+                ws = [n for n in self.engine.slots if key in ("__chip__", n)]
+                wv = [cr["vmin"][n][cr["names"].index(cr["worst_of"][n])] for n in ws]
+                w = np.nan if any(np.isnan(wv)) else max(wv)
+                stxt = (f"TT {stxt}  /  worst " + (f"{w:.3f}" if np.isfinite(w) else "fail")) if stxt else ""
+            if stxt:
+                ax.annotate(stxt, (cond[xa] + ox, cond[ya] + oy), xytext=(8, -12), textcoords="offset points",
                             fontsize=8, fontweight="bold", color=C["text"], zorder=6, annotation_clip=True,
                             bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C["border"], alpha=0.9))
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0,
@@ -1802,11 +1819,6 @@ if _QT:
             점 옆 숫자 = 그 점에서 지금 그린 map 값 (색과 같은 값). Worst 기준 map 은 각 점을 TT 로 보고 다시
             corner 로 옮긴 값이라 box 점의 숫자가 색과 뜻이 달라 숫자는 TT 기준일 때만 쓴다."""
             import numpy as np
-            from scipy.interpolate import RegularGridInterpolator
-            fv = None
-            if grid is not None:
-                gx, gy, GV = grid
-                fv = RegularGridInterpolator((gy, gx), GV, bounds_error=False, fill_value=np.nan)
             from matplotlib.lines import Line2D
             from core.studio_engine import corners_for
             groups: Dict[str, List[str]] = {}
@@ -1821,7 +1833,7 @@ if _QT:
             def vtxt(v):
                 if not np.isfinite(v):
                     return f">{vhi:g}"
-                return f"≤{vlo:g}" if v <= vlo + 1e-9 else f"{v:.3f}"
+                return f"{v:.3f}"
             for gk, members in groups.items():
                 if key != "__chip__":
                     if key not in members:
@@ -1870,7 +1882,8 @@ if _QT:
                     vt = ("fail" if not np.isfinite(v) else f"≤ {vlo:g} V" if v <= vlo + 1e-9 else f"{v:.3f} V")
                     parts.append(f"{self.engine.slots[n].title} {c} {vt}")
                 extra = "   현재 조건(★)의 worst corner: <b>" + ",  ".join(parts) + "</b>"
-                extra += "   (box 숫자 = 그 corner 에서 read / write 중 나쁜 Vmin)"
+                extra += ("   (box 숫자 = 그 corner 에서 read / write 중 나쁜 Vmin. map 은 기준과 상관없이 각 점 자체의 "
+                          "Vmin 이라 box 점의 색과 숫자가 같음. Worst 기준은 ★ 옆에 worst corner 값을 함께 표시)")
                 self.mp_result.setText(self.mp_result.text() + extra + ("<br>" + "; ".join(notes) if notes else ""))
             return handles
 
@@ -2200,7 +2213,7 @@ if _QT:
                 if sel:
                     self.load_models(sel)
 
-        def load_models(self, paths: List[Path]) -> None:
+        def load_models(self, paths: List[Path], label: Optional[str] = None) -> None:
             from core.studio_engine import load_model
 
             def work(prog):
@@ -2235,10 +2248,74 @@ if _QT:
                        if str(c) not in {d["path"] for d in self.corner_sets.values()}]
                 if new:                    # work_dir/00c_corners/<mode>/corners.json 자동으로
                     self.set_corners(new, quiet=True)
+                self._snapshot_files()
                 self._rebuild()
                 if errs:
                     QW.QMessageBox.warning(self, "Vmin Studio", "못 연 모델:\n\n" + "\n".join(errs))
-            self._run(f"모델 {len(paths)}개 불러오기", work, done)
+            self._run(label or f"모델 {len(paths)}개 불러오기", work, done)
+
+        # -- 파일 바뀜 감시 ----------------------------------------------------------
+        @staticmethod
+        def _file_sig(p) -> Optional[Tuple[int, int]]:
+            try:
+                st = Path(p).stat()
+                return (st.st_size, st.st_mtime_ns)
+            except OSError:
+                return None
+
+        def _watched(self) -> Dict[str, Tuple[str, str]]:
+            """감시할 파일 → (종류, 모델 이름 또는 corner set 키). correction.pkl 은 아직 없어도 생기면 잡는다."""
+            from core.corner_correction import FILE_NAME
+            out: Dict[str, Tuple[str, str]] = {}
+            for n, sl in self.engine.slots.items():
+                out[str(sl.path)] = ("model", n)
+                wd = Path(sl.path).resolve().parent.parent.parent
+                out[str(wd / "00d_corner_mc" / sl.mode / FILE_NAME)] = ("model", n)
+            for k, d in self.corner_sets.items():
+                if d.get("path"):
+                    out[str(d["path"])] = ("corners", k)
+            return out
+
+        def _snapshot_files(self) -> None:
+            self._watch = {p: self._file_sig(p) for p in self._watched()}
+            self._watch_pending = {}
+
+        def _check_files(self) -> None:
+            """3초마다: 바뀐 파일이 있고 다음 확인 때도 그대로면(쓰는 중이 아니면) 해당 모델 / corner 를 다시 불러온다."""
+            if self.busy or not self.engine.slots:
+                return
+            changed = {}
+            for p, what in self._watched().items():
+                sig = self._file_sig(p)
+                if p not in self._watch:            # 새로 감시할 파일 (예: 손으로 연 corners.json)
+                    self._watch[p] = sig
+                elif sig != self._watch[p]:
+                    changed[p] = (what, sig)
+            if not changed:
+                self._watch_pending = {}
+                return
+            stable = {p: v for p, v in changed.items() if self._watch_pending.get(p) == v[1]}
+            self._watch_pending = {p: v[1] for p, v in changed.items()}
+            if not stable or len(stable) != len(changed):
+                return                      # 아직 쓰는 중일 수 있으니 한 번 더 확인
+            models = sorted({w[1] for w, _ in changed.values() if w[0] == "model" and w[1] in self.engine.slots})
+            corners = [p for p, (w, sig) in changed.items() if w[0] == "corners" and sig is not None]
+            names = [f"{Path(p).parent.name}/{Path(p).name}" for p in changed]
+            msg = f"파일이 바뀌어 다시 불러오기 ({', '.join(names)}) — [계산] 을 다시 누르세요"
+            self._watch_pending = {}
+            if corners:
+                self.set_corners(corners, quiet=True)
+            if models:
+                paths = [Path(self.engine.slots[n].path) for n in models]
+                for n in models:
+                    self.engine.remove(n)
+                self.last.clear()
+                self.load_models(paths, label=msg)
+            else:
+                self.last.clear()
+                self._snapshot_files()
+                self._rebuild()
+                self.set_status(msg, "warn")
 
         def remove_model(self, name: str) -> None:
             self.engine.remove(name)
