@@ -205,6 +205,25 @@ def main() -> None:
                          by_mode=by_mode, improve_pct=50.0)
         assert pl_w["write_all"].vmin.shape == (9,)
 
+        # signoff corner 보정: correction.pkl 없으면 None, 있으면 _predict 에서 mu/sigma 에 더하고 끌 수 있다
+        assert all(sl.corr is None for sl in eng.slots.values())
+
+        class _StubCorr:
+            corners = [type("C", (), {"name": "FSG"})()]
+
+            def apply(self, X, mu, sg):
+                return mu + 0.010, sg
+
+        sw = eng.slots["write_all"]
+        base_c = eng.curves(sw, cond, Z)
+        sw.corr = _StubCorr()
+        assert "corner 보정 적용됨 (FSG)" in sw.summary()
+        assert np.allclose(eng.curves(sw, cond, Z)["mu"] - base_c["mu"], 10.0)
+        eng.use_corr = False
+        assert np.allclose(eng.curves(sw, cond, Z)["mu"], base_c["mu"])
+        eng.use_corr = True
+        sw.corr = None
+
         # 빠른 평균(스레드, 행렬곱 거리) = Surrogate.predict, Vop 9점 + spline Vmin ≈ 촘촘한 직접 계산
         s0 = eng.slots["read_all"]
         Xq = s0.surr.x_train[:300] + 0.003
