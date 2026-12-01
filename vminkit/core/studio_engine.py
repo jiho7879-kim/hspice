@@ -53,6 +53,24 @@ MODE_LABEL = {"read": "Read", "write": "Write"}
 CORNER_NAMES = ("FFG", "SSG", "FSG", "SFG")
 
 
+# PG / PD 따로 입력: 덱은 PG = 공통 + skew, PD = 공통 - skew (core/doe.py deck_params) 로 만든다.
+# 모델은 (공통, skew) 축으로 학습돼 있으므로 공통 = (PG + PD)/2, skew = (PG - PD)/2 로 바꿔 넣으면 된다.
+#   (공통 축, skew 축, 화면 이름 뒷부분, 단위)
+PGPD_PAIRS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("cn", "sk", "Vt shift", "mV"),
+    ("l_com", "l_sk", "Local variation", ""),
+    ("m_com", "m_sk", "Mobility", ""),
+)
+
+
+def to_pgpd(com: float, skew: float) -> Tuple[float, float]:
+    return com + skew, com - skew
+
+
+def from_pgpd(pg: float, pd: float) -> Tuple[float, float]:
+    return (pg + pd) / 2.0, (pg - pd) / 2.0
+
+
 def axis_label(name: str) -> str:
     return AXIS_INFO.get(name, (name, ""))[0]
 
