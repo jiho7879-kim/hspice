@@ -334,6 +334,13 @@ def gui_smoke(found) -> None:
     assert win.last["map"][1][0] == -100 and win.mp_abs.isEnabled()
     xl = win.cv_map.fig.axes[0].get_xlim()
     assert abs(xl[0] - (305 - 100)) < 1e-6 and abs(xl[1] - 405) < 1e-6, xl   # 절대 Vt 축
+    # 온도별 corner 파일이 있어도 절대 Vt 축 중심은 25°C TT (T125 의 TT 가 아니라)
+    t125 = dict(win.corner_sets["*@25"], temperature_C=125, tt_abs={"cn": 281.0, "pu": 300.0}, path="T125")
+    win.corner_sets = {"*@125": t125, **win.corner_sets}
+    assert win._tt_abs()["cn"] == 305.0
+    win._redraw_map()
+    assert abs(win.cv_map.fig.axes[0].get_xlim()[0] - 205) < 1e-6
+    win.corner_sets.pop("*@125")
     assert win.last["map_corner"][0] != "TT"
     win.tabs.setCurrentIndex(1)               # 탭을 바꿔도 계산하지 않는다
     for _ in range(60):

@@ -1608,11 +1608,23 @@ if _QT:
                 hi_e.setText(_fmt(hi, nd))
             self._update_abs_box()
 
+        ABS_REF_T = 25.0     # cn / pu 축은 25°C Vt 기준 (00c_corners/corners.json) → 절대값도 25°C TT
+
+        def _tt_abs_set(self) -> Optional[Dict[str, Any]]:
+            """절대 Vt 축에 쓸 corners.json: 25°C 파일 (없으면 25°C 에 가장 가까운 파일).
+            온도별 파일(T125, Tm40)의 TT 는 그 온도의 Vtsat 이라 축 중심으로 쓰면 안 된다."""
+            cands = [d for d in self.corner_sets.values() if d.get("tt_abs")]
+            if not cands:
+                return None
+
+            def dist(d):
+                t = d.get("temperature_C")
+                return abs(float(t) - self.ABS_REF_T) if t is not None else 500.0
+            return min(cands, key=dist)
+
         def _tt_abs(self) -> Dict[str, float]:
-            for d in self.corner_sets.values():
-                if d.get("tt_abs"):
-                    return d["tt_abs"]
-            return {}
+            d = self._tt_abs_set()
+            return d["tt_abs"] if d else {}
 
         def _update_abs_box(self) -> None:
             if not hasattr(self, "mp_abs"):
@@ -1748,11 +1760,15 @@ if _QT:
                                   label="현재 조건 (TT)" if cr is not None else "현재 조건"))
             ax.legend(handles=handles, loc="upper right", frameon=True, facecolor="white", framealpha=0.85,
                       edgecolor=C["border"])
+            rs = self._tt_abs_set() or {}
+            rt = rs.get("temperature_C")
+            rt = f" @{rt:g}°C" if rt is not None else ""
+
             def lab(a, o):
                 if a not in ref:
                     return axis_title(a)
-                return (f"{'NFET' if a == 'cn' else 'PFET'} |Vtsat|  (mV)   [TT {o:.1f} + {a}]" if a == "pu"
-                        else f"NFET Vtsat  (mV)   [TT {o:.1f} + {a}]")
+                return (f"PFET |Vtsat|  (mV)   [TT{rt} {o:.1f} + {a}]" if a == "pu"
+                        else f"NFET Vtsat = (PG+PD)/2  (mV)   [TT{rt} {o:.1f} + {a}]")
             ax.set_xlabel(lab(xa, ox))
             ax.set_ylabel(lab(ya, oy))
             ax.set_title(f"{title}   (others fixed, target z = {z_t:.2f})", loc="left")
