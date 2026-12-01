@@ -109,7 +109,7 @@ def run(cfg: Dict[str, Any], mode: str, a) -> None:
     Xh = ho[cols].to_numpy(float)
     zt = cfg["z_target"]
     box = None
-    cj = Path(cfg["work_dir"]) / "00c_corners" / mode / "corners.json"
+    cj = Path(cfg["work_dir"]) / "00c_corners" / "corners.json"
     if cj.exists():
         cc = json.loads(cj.read_text(encoding="utf-8"))["corners"].values()
         box = (min(v["cn"] for v in cc), max(v["cn"] for v in cc),

@@ -53,9 +53,9 @@ def main():
 
         corners.main(["gen", "--config", str(cp)])
         decks = sorted((tmp / "vt").glob("*.in"))
-        assert len(decks) == 10, [d.name for d in decks]     # read/write x 5 corner
-        txt = (tmp / "vt" / "VTSAT_write_FSG.in").read_text()
-        assert '"/lib.l" fsg' in txt and ".temp '(-40) + (0)'" in txt, txt[:600]
+        assert len(decks) == 5, [d.name for d in decks]      # 25 °C corner 5개, read·write 공통
+        txt = (tmp / "vt" / "VTSAT_FSG.in").read_text()
+        assert '"/lib.l" fsg' in txt and ".temp '(25) + (0)'" in txt, txt[:600]
         assert ".param VTMSKEW_PU1='(0) + (0)'" in txt and ".param VTSLSKEW_PG1='(1) + (0)'" in txt
         assert "are_you_monte=0" in txt
         for d in decks:
@@ -63,20 +63,20 @@ def main():
             d.with_suffix(".md0").write_text(f"$DATA1\n.TITLE 'x'\nindex vtsat_n vtsat_p temper alter#\n"
                                              f"1 {n} {p} 25 1\n")
         corners.main(["extract", "--config", str(cp)])
-        res = json.loads((tmp / "work" / "00c_corners" / "read" / "corners.json").read_text(encoding="utf-8"))
+        res = json.loads((tmp / "work" / "00c_corners" / "corners.json").read_text(encoding="utf-8"))
         c = res["corners"]
         assert set(c) == {"FFG", "SSG", "FSG", "SFG"}
         assert abs(c["FSG"]["cn"] - (-29.0)) < 1e-6 and abs(c["FSG"]["pu"] - 38.0) < 1e-6, c["FSG"]
         assert abs(c["SFG"]["cn"] - 32.0) < 1e-6 and abs(c["SFG"]["pu"] - (-37.0)) < 1e-6, c["SFG"]
-        assert res["reference"] == "TT" and res["temperature_C"] == 125 and not res["warnings"]
+        assert res["reference"] == "TT" and res["temperature_C"] == 25 and not res["warnings"]
         assert res["vtsat_mV"]["TT"] == {"nfet": 300.0, "pfet": -320.0}
-        print((tmp / "work" / "00c_corners" / "read" / "corners.md").read_text(encoding="utf-8"))
+        print((tmp / "work" / "00c_corners" / "corners.md").read_text(encoding="utf-8"))
 
         # nfet / pfet 측정 이름이 바뀌면 부호 경고
         cfg["corners"]["result"] = {"nfet": "vtsat_p", "pfet": "vtsat_n"}
         cp.write_text(json.dumps(cfg))
-        corners.main(["extract", "--config", str(cp), "--mode", "read"])
-        res = json.loads((tmp / "work" / "00c_corners" / "read" / "corners.json").read_text(encoding="utf-8"))
+        corners.main(["extract", "--config", str(cp)])
+        res = json.loads((tmp / "work" / "00c_corners" / "corners.json").read_text(encoding="utf-8"))
         assert res["warnings"], res
     print("OK test_corners")
 

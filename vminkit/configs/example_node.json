@@ -166,7 +166,7 @@
     }
   },
   "corners": {
-    "_note": "Global corner 위치(Vtsat 기준). 00c_corners.py 참고",
+    "_note": "Global corner 위치: fixed corner Vtsat (25 °C) - TT. read·write 공통. 00c_corners.py 참고",
     "template": "/path/to/vtsat.tpl",
     "use_include": true,
     "names": [
@@ -189,6 +189,7 @@
       "nfet": "vtsat_n",
       "pfet": "vtsat_p",
       "unit": "V"
-    }
+    },
+    "temperature_C": 25
   }
 }

@@ -1,6 +1,6 @@
 """Global corner (FFG / SSG / FSG / SFG) → 모델 축(cn, pu) 오프셋. Vtsat 시뮬레이션 기반.
 
-    python vminkit/00c_corners.py --config vminkit/configs/my_node.json gen       # Vtsat 덱 만들기
+    python vminkit/00c_corners.py --config vminkit/configs/my_node.json gen       # Vtsat 덱 5개 (25 °C)
     (덱을 시뮬레이션)
     python vminkit/00c_corners.py --config vminkit/configs/my_node.json extract   # corners.json 쓰기
 
@@ -11,14 +11,17 @@
       cn = Vtsat_N(corner) - Vtsat_N(TT)            (mV, 양수 = NFET 느림)
       pu = |Vtsat_P(corner)| - |Vtsat_P(TT)|        (mV, 양수 = PFET 느림)
   - GUI 는 이 4점(× (1 - Global 개선 %))을 Contour 에 box 로 그리고, 가장 나쁜 corner 의 Vmin 으로 판별한다.
-  - Vtsat 는 온도에 따라 달라서 mode(read 125 °C, write -40 °C)마다 따로 만든다.
+  - Fixed corner 모델로 25 °C 에서 한 번만 뽑는다. cn·pu 축(Contour 의 x, y)도 25 °C Vt 기준이라
+    read(125 °C)·write(-40 °C) 모델 모두 같은 corner 좌표를 쓴다. Global 개선 % 도 이 25 °C corner
+    범위에 곱한다.
 
 설정 (노드 설정 JSON 의 "corners"):
   "corners": {
     "template": "/path/to/vtsat.tpl",        Vtsat 측정 템플릿 (#이름# 자리표시자)
     "use_include": true,                     deck_template.include 를 앞에 붙일지
     "names": ["TT", "FFG", "SSG", "FSG", "SFG"],
-    "corner_values": {"TT": "tt", ...},      #CORNER# 에 들어갈 값 (기본: 이름 소문자)
+    "corner_values": {"TT": "tt", ...},      #CORNER# 에 들어갈 fixed corner 이름 (기본: 이름 소문자)
+    "temperature_C": 25,                     Vtsat 를 뽑을 온도 (#TEMP#)
     "vdd": 0.75,                             VDDA / VOP 로 쓸 전압 (기본: doe.vops 최댓값)
     "values": {"ARE_YOU_MONTE": 0},          그 밖에 이 덱에만 쓸 값 (deck_template.values 위에 덮어씀)
     "deck_out_dir": "/path/to/vtsat_decks",  덱 쓸 폴더 (기본 work_dir/00c_corners/decks)
@@ -26,7 +29,7 @@
     "result": {"pattern": "{stem}.md0", "nfet": "vtsat_n", "pfet": "vtsat_p", "unit": "V"}
   }
 
-출력: work_dir/00c_corners/<mode>/corners.json  (GUI 가 읽음), corners.md
+출력: work_dir/00c_corners/corners.json  (GUI 가 읽음, read·write 공통), corners.md
 """
 from __future__ import annotations
 
@@ -65,6 +68,7 @@ def _ccfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
     c.setdefault("corner_values", {})
     c.setdefault("values", {})
     c.setdefault("vdd", max(cfg["doe"]["vops"]))
+    c.setdefault("temperature_C", 25)
     c.setdefault("deck_out_dir", str(Path(cfg["work_dir"]) / STEP_DIR / "decks"))
     c.setdefault("sim_dirs", [c["deck_out_dir"]])
     r = dict(c.get("result") or {})
@@ -76,11 +80,11 @@ def _ccfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
     return c
 
 
-def deck_name(mode: str, corner: str) -> str:
-    return f"VTSAT_{mode}_{corner}.in"
+def deck_name(corner: str) -> str:
+    return f"VTSAT_{corner}.in"
 
 
-def gen(cfg: Dict[str, Any], modes: List[str], force: bool) -> None:
+def gen(cfg: Dict[str, Any], force: bool) -> None:
     c = _ccfg(cfg)
     if not c.get("template") or not Path(c["template"]).is_file():
         raise SystemExit(f"corners.template 파일이 없습니다: {c.get('template')}")
@@ -96,27 +100,21 @@ def gen(cfg: Dict[str, Any], modes: List[str], force: bool) -> None:
     base = {k: v for k, v in ((cfg.get("deck_template") or {}).get("values") or {}).items()
             if not k.startswith("_")}
     vdd = float(c["vdd"])
-    n = 0
-    for mode in modes:
-        temp = cfg["modes"][mode].get("temperature_C")
-        for name in c["names"]:
-            v = dict(base)
-            v.update({k: val for k, val in (cfg["modes"][mode].get("values") or {}).items()
-                      if not k.startswith("_")})
-            v.update(NOMINAL)
-            v.update({"VDDA": vdd, "VWL": vdd, "CORNER": c["corner_values"].get(name, name.lower())})
-            if temp is not None:
-                v["TEMP"] = temp
-            v.update({k: val for k, val in c["values"].items() if not k.startswith("_")})
-            todo = [k for k in tpl_mod.todo_keys(v) if k in tpl_mod.tokens(text)]
-            if todo:
-                raise SystemExit(f"설정에 아직 \"TODO\" 인 값: {', '.join(todo)}")
-            p = out / deck_name(mode, name)
-            if p.exists() and not force:
-                raise SystemExit(f"{p} 가 이미 있습니다. 덮어쓰려면 --force")
-            p.write_text(tpl_mod.fill(text, v, vdd, f"corners {mode} {name}"))
-            n += 1
-    print(f"Vtsat 덱 {n}개 → {out}  (mode {modes} x corner {c['names']}, VDD {vdd:g} V)")
+    temp = c["temperature_C"]
+    for name in c["names"]:
+        v = dict(base)
+        v.update(NOMINAL)
+        v.update({"VDDA": vdd, "VWL": vdd, "TEMP": temp,
+                  "CORNER": c["corner_values"].get(name, name.lower())})
+        v.update({k: val for k, val in c["values"].items() if not k.startswith("_")})
+        todo = [k for k in tpl_mod.todo_keys(v) if k in tpl_mod.tokens(text)]
+        if todo:
+            raise SystemExit(f"설정에 아직 \"TODO\" 인 값: {', '.join(todo)}")
+        p = out / deck_name(name)
+        if p.exists() and not force:
+            raise SystemExit(f"{p} 가 이미 있습니다. 덮어쓰려면 --force")
+        p.write_text(tpl_mod.fill(text, v, vdd, f"corners {name}"))
+    print(f"Vtsat 덱 {len(c['names'])}개 → {out}  (corner {c['names']}, {temp} °C, VDD {vdd:g} V)")
     print("시뮬레이션이 끝나면: python vminkit/00c_corners.py --config <설정> extract")
 
 
@@ -129,18 +127,18 @@ def _value(path: Path, measure: str) -> float:
     return float(np.mean(vals))   # MC 가 아니면 한 행
 
 
-def extract(cfg: Dict[str, Any], modes: List[str]) -> None:
+def extract(cfg: Dict[str, Any]) -> None:
     c = _ccfg(cfg)
     r = c["result"]
     scale = 1000.0 if r["unit"] == "V" else 1.0
-    for mode in modes:
+    if True:  # corner 한 세트 (25 °C)
         vt: Dict[str, Dict[str, float]] = {}
         files: Dict[str, str] = {}
         for name in c["names"]:
-            stem = deck_name(mode, name)[:-3]
+            stem = deck_name(name)[:-3]
             hits = [h for d in c["sim_dirs"] for h in sorted(Path(d).glob(r["pattern"].format(stem=stem)))]
             if not hits:
-                raise SystemExit(f"[{mode}] {name}: 결과 파일이 없습니다 ({r['pattern'].format(stem=stem)}, "
+                raise SystemExit(f"{name}: 결과 파일이 없습니다 ({r['pattern'].format(stem=stem)}, "
                                  f"찾은 폴더 {c['sim_dirs']})")
             vt[name] = {"nfet": _value(hits[0], r["nfet"]) * scale,
                         "pfet": _value(hits[0], r["pfet"]) * scale}
@@ -160,16 +158,16 @@ def extract(cfg: Dict[str, Any], modes: List[str]) -> None:
                     if (ch == "F" and val > 0) or (ch == "S" and val < 0):
                         warns.append(f"{name} 의 {lab} = {val:+.1f} mV 가 이름({ch})과 부호가 반대 "
                                      f"(측정 이름 nfet/pfet 이 바뀌었거나 부호 규칙 확인 필요)")
-        t = cfg["modes"][mode].get("temperature_C")
-        res = {"node": cfg["node"], "mode": mode, "temperature_C": t, "reference": "TT", "source": "Vtsat",
+        t = c["temperature_C"]
+        res = {"node": cfg["node"], "temperature_C": t, "reference": "TT", "source": "Vtsat",
                "vdd": float(c["vdd"]), "unit": "mV", "corners": corners,
                "vtsat_mV": {k: {kk: round(vv, 3) for kk, vv in v.items()} for k, v in vt.items()},
                "files": files, "warnings": warns, "created": time.strftime("%Y-%m-%d %H:%M:%S")}
-        out = Path(cfg["work_dir"]) / STEP_DIR / mode
+        out = Path(cfg["work_dir"]) / STEP_DIR
         out.mkdir(parents=True, exist_ok=True)
         (out / "corners.json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
         write_md(res, cfg, out / "corners.md")
-        print(f"[{mode}] {t} °C: " + ", ".join(f"{k} (cn {v['cn']:+.1f}, pu {v['pu']:+.1f})"
+        print(f"{t} °C: " + ", ".join(f"{k} (cn {v['cn']:+.1f}, pu {v['pu']:+.1f})"
                                                for k, v in corners.items()) + f" mV → {out}/corners.json")
         for w in warns:
             print(f"  [주의] {w}")
@@ -177,8 +175,9 @@ def extract(cfg: Dict[str, Any], modes: List[str]) -> None:
 
 def write_md(res: Dict[str, Any], cfg: Dict[str, Any], path: Path) -> None:
     r = cfg["doe"]["ranges"]
-    lines = [f"# 00c_corners · {res['node']} · {res['mode']} ({res['temperature_C']} °C)", "",
-             f"Vtsat 기준 corner 위치 (TT 대비, mV). VDD {res['vdd']:g} V.", "",
+    lines = [f"# 00c_corners · {res['node']} (fixed corner, {res['temperature_C']} °C)", "",
+             f"Vtsat 기준 corner 위치 (TT 대비, mV). VDD {res['vdd']:g} V. read·write 모델 공통 "
+             "(cn·pu 축이 25 °C Vt 기준).", "",
              "| corner | NFET Vtsat | PFET Vtsat | cn (NFET Vt shift) | pu (PFET Vt shift) |",
              "| --- | --- | --- | --- | --- |",
              f"| TT | {res['vtsat_mV']['TT']['nfet']:.2f} | {res['vtsat_mV']['TT']['pfet']:.2f} | 0 | 0 |"]
@@ -198,18 +197,16 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="Global corner → (cn, pu) 오프셋 (Vtsat)")
     ap.add_argument("action", choices=["gen", "extract"])
     ap.add_argument("--config", required=True)
-    ap.add_argument("--mode", default="all")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)
     except ConfigError as e:
         raise SystemExit(f"설정 오류: {e}")
-    modes = list(cfg["modes"]) if a.mode == "all" else [a.mode]
     if a.action == "gen":
-        gen(cfg, modes, a.force)
+        gen(cfg, a.force)
     else:
-        extract(cfg, modes)
+        extract(cfg)
 
 
 if __name__ == "__main__":

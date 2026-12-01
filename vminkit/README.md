@@ -183,13 +183,13 @@ mu / sigma / Vmin 오차를 잰다. 덱 수 N 은 `00_gen_decks --limit N` 으�
 ## Global corner (선택): 00c_corners
 
 ```bash
-python vminkit/00c_corners.py --config vminkit/configs/my_node.json gen       # Vtsat 덱 (mode x corner)
-python vminkit/00c_corners.py --config vminkit/configs/my_node.json extract   # → work/<노드>/00c_corners/<mode>/corners.json
+python vminkit/00c_corners.py --config vminkit/configs/my_node.json gen       # Vtsat 덱 (fixed corner 5개, 25 °C)
+python vminkit/00c_corners.py --config vminkit/configs/my_node.json extract   # → work/<노드>/00c_corners/corners.json
 ```
 
 Sobol(MC) 덱은 local 변동만 MC 로 돌리고, global 변동은 cn·pu 축이 맡는다 (논문 §V-D 와 같음).
 FFG / SSG / FSG / SFG 의 위치는 corner 모델 Vtsat 와 TT Vtsat 의 차이로 정한다:
 cn = Vtsat_N(corner) - Vtsat_N(TT), pu = |Vtsat_P(corner)| - |Vtsat_P(TT)| (mV, 양수 = 느림).
-Vtsat 는 온도에 따라 달라서 read(125 °C)·write(-40 °C) 따로 만든다. 설정은 `corners` 항목, Vtsat 템플릿은 경로만 적는다.
+Fixed corner 모델로 25 °C 에서 한 번 뽑고 read·write 에 같이 쓴다 (cn·pu 축과 Global 개선 % 모두 25 °C Vt 기준). 설정은 `corners` 항목, Vtsat 템플릿은 경로만 적는다.
 GUI 는 corners.json 의 4점에 (1 - Global 개선 %) 를 곱해 Contour 에 box 로 그리고, 가장 나쁜 corner 의 Vmin 으로 판별한다.
 corners.json 이 있으면 `tools/budget_curve.py` 도 corner box 안의 hold-out 조건만 따로 오차를 잰다.
