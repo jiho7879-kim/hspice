@@ -791,7 +791,8 @@ if _QT:
         def _corner_section(self, l) -> None:
             l.addWidget(_lab("Global corner", "section"))
             l.addWidget(_lab("corners.json (TT 대비 FFG / SSG / FSG / SFG 의 Vtsat 차이, cn·sk·pu 축) 을 읽습니다. "
-                             "왼쪽 조건을 TT 로 보고 각 탭의 [Worst corner] 기준에서 네 corner 점 중 가장 높은 Vmin 을 씁니다. "
+                             "왼쪽 조건을 TT 로 보고 각 탭의 [Worst corner] 기준에서 read 는 FSG, write 는 SFG corner 점의 Vmin 을 씁니다 "
+                             "(모델 온도와 같은 temperature_C 의 corners.json 우선). "
                              "Global 개선 % 만큼 corner 가 TT 쪽으로 줄어듭니다.",
                              "subtle", wrap=True))
             row = QW.QHBoxLayout()
@@ -823,10 +824,18 @@ if _QT:
                 lines = []
                 for m, d in self.corner_sets.items():
                     t = f"  ·  {d['temperature_C']:g}°C" if d.get("temperature_C") is not None else ""
-                    mode = "read·write 공통" if m == "*" else m
+                    mode = "read·write 공통" if d["mode"] == "*" else d["mode"]
                     lines.append(f"<b>{mode}</b>{t}  ·  {', '.join(d['corners'])}")
                     for w in d.get("warnings") or []:
                         lines.append(f"<span style='color:{C['warn']}'>⚠ {w}</span>")
+                from core.studio_engine import pick_corner_set
+                for sl in self.engine.slots.values():
+                    d = pick_corner_set(self.corner_sets, sl.mode, sl.temperature) or {}
+                    tc = d.get("temperature_C")
+                    if sl.temperature is not None and (tc is None or abs(float(tc) - sl.temperature) > 0.5):
+                        lines.append(f"<span style='color:{C['warn']}'>⚠ {sl.title} {sl.temperature:g}°C 모델: "
+                                     f"같은 온도 corner 없음 → {('%g°C' % tc) if tc is not None else '온도 미상'} "
+                                     f"corner 사용</span>")
                 self.corner_label.setText("<br>".join(lines))
                 self.corner_label.setToolTip("\n".join(d["path"] for d in self.corner_sets.values()))
             else:
@@ -863,7 +872,7 @@ if _QT:
                     if not quiet:
                         QW.QMessageBox.warning(self, "Vmin Studio", f"corners.json 을 읽지 못했습니다.\n{path}\n{ex}")
                     continue
-                self.corner_sets[d["mode"]] = d
+                self.corner_sets[f"{d['mode']}@{d.get('temperature_C')}"] = d
                 unused = sorted({a for c in d["corners"].values() for a in c} - known)
                 msgs.append(f"{d['mode']}: {Path(path).name}" + (f" (모델에 없는 축 무시: {', '.join(unused)})"
                                                                  if unused else ""))
@@ -912,7 +921,7 @@ if _QT:
                     bw.setChecked(self.basis == "worst")
                     bw.setEnabled(bool(self.corner_sets))
                     bw.setToolTip(
-                        f"TT + FFG/SSG/FSG/SFG 중 Vmin 이 가장 높은 점 (Global 개선 {_fmt(self.improve, 2)} % 반영)"
+                        f"read = FSG, write = SFG corner 점 (Global 개선 {_fmt(self.improve, 2)} % 반영)"
                         if self.corner_sets else "corners.json 이 없어 쓸 수 없습니다 (왼쪽 Global corner → 열기…)")
                     alive.append((bt, bw))
                 except RuntimeError:       # 화면을 다시 만들며 지워진 버튼
@@ -925,8 +934,9 @@ if _QT:
             changed = key != self.basis
             self.basis = key
             self._sync_basis()
-            if changed:
-                self.refresh()
+            if changed:                    # 계산은 각 탭의 [계산] 에서
+                self._mark_pending()
+                self._mark_stale_tabs()
 
         def _by_mode(self) -> Optional[Dict[str, Dict[str, Any]]]:
             return dict(self.corner_sets) if (self.basis == "worst" and self.corner_sets) else None
@@ -1082,7 +1092,6 @@ if _QT:
                 lay.setSpacing(12)
                 build(lay)
                 self.tabs.addTab(t, title)
-            self.tabs.currentChanged.connect(lambda *_: self._auto_tabs())
 
         def _bar(self, title: str, sub: str = ""):
             """카드 머리줄: 제목/설명 왼쪽, 버튼 넣을 오른쪽 레이아웃."""
@@ -1224,9 +1233,14 @@ if _QT:
             self.last["corner"] = r
             names = list(self.engine.slots)
             t = self.corner_table
-            # 가로 = corner, 세로 = 모드 (+chip): 줄 수가 적어 화면이 작아도 잘리지 않는다
-            rows = [(self.engine.slots[n].title, r["vmin"][n]) for n in names] + \
-                   ([("chip (max)", r["chip"])] if len(names) > 1 else [])
+            # 가로 = corner, 세로 = 모드: 모드마다 자기 온도의 corner 파일로 계산 (chip 줄은 온도가 섞여 뺌)
+            from core.studio_engine import pick_corner_set
+            rows = []
+            for n in names:
+                sl = self.engine.slots[n]
+                cs = pick_corner_set(self.corner_sets, sl.mode, sl.temperature) or {}
+                t_c = cs.get("temperature_C")
+                rows.append((sl.title + (f"   (corner {t_c:g}°C)" if t_c is not None else ""), r["vmin"][n], n))
             heads = [""] + [c + ("  (왼쪽 조건)" if c == "TT" else "") for c in r["names"]]
             t.setColumnCount(len(heads))
             t.setRowCount(len(rows))
@@ -1236,14 +1250,13 @@ if _QT:
                 if not np.isfinite(v):
                     return f"> {vhi:g} V"
                 return f"≤ {vlo:g} V" if v <= vlo + 1e-9 else f"{v:.3f} V"
-            for i, (lab, vals) in enumerate(rows):
-                vv = np.where(np.isnan(vals), np.inf, vals)
-                mj = int(np.argmax(vv))
+            for i, (lab, vals, n) in enumerate(rows):
+                mj = r["names"].index(r["worst_of"][n])
                 for j, tx in enumerate([lab] + [txt(v) for v in vals]):
                     it = QW.QTableWidgetItem(tx)
                     it.setTextAlignment(int((Qt.AlignmentFlag.AlignLeft if j == 0 else Qt.AlignmentFlag.AlignRight)
                                             | Qt.AlignmentFlag.AlignVCenter))
-                    if j - 1 == mj:                     # 그 모드의 worst corner
+                    if j - 1 == mj:                     # 그 모드의 worst corner (read FSG, write SFG)
                         it.setBackground(QtGui.QColor(C["warn_soft"]))
                         it.setForeground(QtGui.QColor(C["warn"]))
                         f = it.font()
@@ -1255,9 +1268,16 @@ if _QT:
             t.horizontalHeader().setStretchLastSection(True)
             hh = max(t.horizontalHeader().height(), t.horizontalHeader().sizeHint().height())
             t.setFixedHeight(hh + t.verticalHeader().length() + 2 * t.frameWidth() + 4)
-            w = r["chip"][r["names"].index(r["worst"])]
-            self.corner_head.setText(f"Global corner 별 Vmin   ·   worst = {r['worst']}  {txt(w)}   "
-                                     f"(Global 개선 {_fmt(self.improve, 2)} %)")
+            parts, wv = [], []
+            for n in names:
+                c = r["worst_of"][n]
+                v = r["vmin"][n][r["names"].index(c)]
+                wv.append(np.inf if np.isnan(v) else v)
+                parts.append(f"{self.engine.slots[n].title} {c} {txt(v)}")
+            chip = max(wv) if wv else np.nan
+            self.corner_head.setText("Global corner 별 Vmin   ·   worst: " + ",  ".join(parts)
+                                     + (f"   →  칩 {txt(chip if np.isfinite(chip) else np.nan)}" if len(names) > 1 else "")
+                                     + f"   (Global 개선 {_fmt(self.improve, 2)} %)")
             return r
 
         def _pred_points(self, cond: Dict[str, float], cr: Optional[Dict[str, Any]]) -> Dict[str, tuple]:
@@ -1270,11 +1290,8 @@ if _QT:
                 if bm is None or cr is None:
                     out[n] = ("TT", cond)
                     continue
-                offs = corners_for(bm, s.mode) or {}
-                cand = [i for i, c in enumerate(cr["names"]) if c == "TT" or c in offs]
-                v = cr["vmin"][n][cand]
-                j = cand[int(np.argmax(np.where(np.isnan(v), np.inf, v)))]
-                cn = cr["names"][j]
+                offs = corners_for(bm, s.mode, s.temperature) or {}
+                cn = cr["worst_of"][n]
                 pc = cond if cn == "TT" else self.engine.corner_points(cond, {cn: offs[cn]}, self.improve)[1][1]
                 out[n] = (cn, pc)
             return out
@@ -1290,7 +1307,7 @@ if _QT:
             if worst:
                 self.pred_title.setText("조건 한 점(point)의 Vmin   ·   Worst corner 기준")
                 self.pred_desc.setText(
-                    f"왼쪽 값을 TT 로 보고, 모드마다 TT·FFG·SSG·FSG·SFG 중 Vmin 이 가장 높은 점에서 계산합니다 "
+                    f"왼쪽 값을 TT 로 보고, read 는 FSG, write 는 SFG corner 점(모델 온도의 Vtsat 차이)에서 계산합니다 "
                     f"(Global 개선 {_fmt(self.improve, 2)} % → corner 가 TT 쪽으로 그만큼 줄어듦). "
                     f"Contour 탭의 ★ 가 TT 점입니다.")
             else:
@@ -1409,8 +1426,7 @@ if _QT:
             row.addStretch(1)
             row.addWidget(_btn("CSV", self.save_sweep, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sw.fig, "sweep"), "small"))
-            self.sw_axis.currentTextChanged.connect(lambda *_: (self._sweep_defaults(), self.dirty.update(sweep=True),
-                                                                self._auto_tabs()))
+            self.sw_axis.currentTextChanged.connect(lambda *_: (self._sweep_defaults(), self._mark_stale_tabs()))
             self._sweep_defaults()
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
@@ -1448,6 +1464,7 @@ if _QT:
             import numpy as np
             from core.studio_engine import axis_label, axis_title, axis_unit, chip_vmin, effective_vmin
             self.dirty["sweep"] = False
+            self.sw_result.setStyleSheet("")
             vb = self.engine.vop_bounds()
             fig = self.cv_sw.fig
             fig.clear()
@@ -1483,7 +1500,7 @@ if _QT:
             ax.set_ylabel("Vmin (V)")
             ax.set_ylim(vb[0] - 0.05, vb[1] + 0.05)
             ax.set_xlim(xs[0], xs[-1])
-            bt = "TT" if basis == "TT" else "worst of TT + Global corners"
+            bt = "TT" if basis == "TT" else "worst corner: read FSG / write SFG"
             ax.set_title(f"Vmin vs {axis_label(a)}   [{bt}]   (others fixed, target z = {z_t:.2f})", loc="left")
             ax.legend(loc="upper left")
             self.sw_result.setText("<br>".join(lines) or f"[{basis}] 목표 Vmin 을 입력하면 만족 구간을 계산합니다.")
@@ -1657,7 +1674,7 @@ if _QT:
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
             if basis != "TT":
-                title = title + "  [worst of TT + Global corners]"
+                title = title + "  [worst corner: read FSG / write SFG]"
             # 절대 Vt: corners.json 의 TT Vtsat 을 더해 그린다 (계산은 shift 그대로)
             ref = self._tt_abs() if (self.mp_abs.isEnabled() and self.mp_abs.isChecked()) else {}
             ox, oy = ref.get(xa, 0.0), ref.get(ya, 0.0)
@@ -1732,7 +1749,7 @@ if _QT:
             from core.studio_engine import corners_for
             groups: Dict[str, List[str]] = {}
             for n, s in self.engine.slots.items():
-                cs = corners_for(sets, s.mode)
+                cs = corners_for(sets, s.mode, s.temperature)
                 gk = next((m for m, d in sets.items() if d["corners"] is cs), "*")
                 groups.setdefault(gk, []).append(n)
             k = max(0.0, 1.0 - imp / 100.0)
@@ -1779,8 +1796,11 @@ if _QT:
             card, cl = _card((14, 12, 14, 8))
             row = self._bar("축별 민감도", "한 축만 학습 범위 하한 / 상한으로 옮겼을 때 Vmin 변화 (나머지 축은 왼쪽 값). "
                                          "막대가 길수록 Vmin 을 크게 움직이는 축.")
+            row.addWidget(_btn("계산", self.run_sens, "accent"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sens.fig, "sensitivity"), "small"))
             cl.addLayout(row)
+            self.sens_note = _lab("[계산] 을 누르면 왼쪽 조건에서 축별 민감도를 계산합니다.", "muted", wrap=True)
+            cl.addWidget(self.sens_note)
             self.cv_sens = Canvas((10, 4.6))
             cl.addWidget(self.cv_sens, 1)
             lay.addWidget(card, 1)
@@ -1793,6 +1813,9 @@ if _QT:
             import numpy as np
             from matplotlib.colors import to_rgba
             self.dirty["sens"] = False
+            self.last["sens"] = res
+            self.sens_note.setText("한 축만 움직였을 때 Vmin 변화 (왼쪽 조건 기준, TT).")
+            self.sens_note.setStyleSheet("")
             vb = self.engine.vop_bounds()
             fig = self.cv_sens.fig
             fig.clear()
@@ -1937,9 +1960,7 @@ if _QT:
                 traceback.print_exc()
                 self.set_status(f"예측 실패: {ex}", "bad")
                 return
-            self.dirty["sweep"] = self.dirty["sens"] = True
-            self._mark_map_stale()
-            self.t_auto.start()
+            self._mark_stale_tabs()
 
         def _current_tab(self) -> str:
             if not hasattr(self, "tabs") or self.stack.count() == 0:
@@ -1950,15 +1971,24 @@ if _QT:
                 return ""
 
         def _auto_tabs(self) -> None:
-            """보이는 탭이 가벼운 계산(sweep, 민감도)이면 조건이 바뀔 때 자동으로 다시 계산."""
-            if self.busy:
-                self.t_auto.start()
-                return
-            tab = self._current_tab()
-            if tab == "sweep" and self.dirty["sweep"]:
-                self.run_sweep()
-            elif tab == "sens" and self.dirty["sens"]:
-                self.run_sens()
+            """탭을 바꿔도 계산하지 않는다 (사용자 요청: 각 탭의 [계산] 버튼을 눌러야만 계산)."""
+            return
+
+        def _mark_stale_tabs(self) -> None:
+            """조건·기준이 바뀌면 sweep / Contour / 민감도 결과에 '다시 계산' 안내만 띄운다."""
+            self.dirty["sweep"] = self.dirty["sens"] = True
+            self._mark_map_stale()
+            msg = "조건이 바뀌었습니다. [계산] 을 눌러 다시 그리세요."
+            for key, lab in (("sweep", "sw_result"), ("sens", "sens_note")):
+                w = getattr(self, lab, None)
+                if w is None or (key == "sweep" and "sweep" not in self.last) or \
+                        (key == "sens" and "sens" not in self.last):
+                    continue
+                try:
+                    w.setText(msg)
+                    w.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
+                except RuntimeError:
+                    pass
 
         # -- 백그라운드 작업 (GP 계산은 스레드, 화면은 메인 스레드) ---------------------------
         def _run(self, label: str, fn: Callable, done: Callable) -> None:
