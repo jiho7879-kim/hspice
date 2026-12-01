@@ -165,8 +165,9 @@ def main() -> None:
         cdir = work / "00c_corners"
         cdir.mkdir()
         cj = {"node": "fake", "temperature_C": 25, "reference": "TT", "source": "Vtsat", "unit": "mV",
-              "corners": {"FFG": {"cn": -30, "pu": -30}, "SSG": {"cn": 30, "pu": 30},
-                          "FSG": {"cn": -30, "pu": 30}, "SFG": {"cn": 30, "pu": -30}}, "warnings": ["test"]}
+              "corners": {"FFG": {"cn": -30, "sk": 2, "pu": -30}, "SSG": {"cn": 30, "sk": -2, "pu": 30},
+                          "FSG": {"cn": -30, "sk": 1, "pu": 30}, "SFG": {"cn": 30, "sk": -1, "pu": -30}},
+              "vtsat_mV": {"TT": {"pg": 300, "pd": 310, "pu": 320}}, "warnings": ["test"]}
         (cdir / "corners.json").write_text(json.dumps(cj))
         from core.studio_engine import corners_for, find_corners, load_corners
         cf = find_corners(found)
@@ -175,6 +176,9 @@ def main() -> None:
         assert d["mode"] == "*" and d["warnings"] == ["test"]
         by_mode = {d["mode"]: d}
         assert corners_for(by_mode, "read") is d["corners"] is corners_for(by_mode, "write")
+        # sk 오프셋도 (1 - 개선%) 를 곱해 같이 더한다 (00c: cn = (dPG+dPD)/2, sk = (dPG-dPD)/2)
+        pts = dict(eng.corner_points(cond, d["corners"], 50.0))
+        assert pts["FFG"]["sk"] == cond["sk"] + 1.0 and pts["FFG"]["cn"] == cond["cn"] - 15.0
         cv = eng.corner_vmin(cond, by_mode, 0.0, Z)
         assert cv["names"] == ["TT", "FFG", "SSG", "FSG", "SFG"]
         # read 는 cn 이 클수록(SSG/SFG), write 는 pu 가 클수록(SSG/FSG) 나쁜 가짜 모델

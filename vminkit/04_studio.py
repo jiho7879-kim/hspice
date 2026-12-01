@@ -790,7 +790,7 @@ if _QT:
 
         def _corner_section(self, l) -> None:
             l.addWidget(_lab("Global corner", "section"))
-            l.addWidget(_lab("corners.json (TT 대비 FFG / SSG / FSG / SFG 의 Vtsat 차이, cn·pu 축) 을 읽습니다. "
+            l.addWidget(_lab("corners.json (TT 대비 FFG / SSG / FSG / SFG 의 Vtsat 차이, cn·sk·pu 축) 을 읽습니다. "
                              "왼쪽 조건을 TT 로 보고 각 탭의 [Worst corner] 기준에서 네 corner 점 중 가장 높은 Vmin 을 씁니다. "
                              "Global 개선 % 만큼 corner 가 TT 쪽으로 줄어듭니다.",
                              "subtle", wrap=True))
