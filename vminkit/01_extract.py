@@ -133,22 +133,13 @@ def extract_mode(cfg: Dict[str, Any], name: str, out_dir: Path,
 
 
 def apply_conditions(df, cfg: Dict[str, Any], m: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
-    import pandas as pd
+    from core.conditions import load_conditions
 
-    cands = [Path(d) / f"conditions_{name}.csv" for d in m["sim_dirs"]]
-    cands.append(Path(m.get("deck_out_dir") or Path(cfg["work_dir"]) / "00_gen_decks" / name)
-                 / f"conditions_{name}.csv")
-    files = []
-    for f in cands:
-        if f.exists() and f.resolve() not in [x.resolve() for x in files]:
-            files.append(f)
     out: List[Dict[str, Any]] = []
-    if not files:
+    c, files = load_conditions(cfg, name)
+    if c is None:
         print(f"[{name}] conditions_{name}.csv 없음 → 축 값은 덱 .param 에서 읽은 값 사용")
         return out
-    c = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
-    c["deck"] = c["deck_file"].astype(str).str.replace(r"\.in$", "", regex=True)
-    c = c.drop_duplicates("deck").set_index("deck")
     hit = df["deck"].isin(c.index)
     print(f"[{name}] 축 값: {', '.join(str(f) for f in files)} 에서 {int(hit.sum())}/{len(df)}개 덱")
     cols = [a for a in AXES if a in c.columns]
