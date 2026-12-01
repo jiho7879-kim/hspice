@@ -138,40 +138,49 @@ def main() -> None:
         assert abs(out.loc[0, "vmin_read_all_V"] - r0) < 0.005
         assert set(out["binding"]) <= {"read_all", "write_all", ""}
 
-        # 화면 (DISPLAY 가 있을 때만)
-        if os.environ.get("DISPLAY"):
+        # 화면 (PySide6 와 DISPLAY 가 있을 때만. 화면 없는 서버: QT_QPA_PLATFORM=offscreen)
+        if (os.environ.get("DISPLAY") or os.environ.get("QT_QPA_PLATFORM")) and \
+                importlib.util.find_spec("PySide6") is not None:
             gui_smoke(found)
         else:
-            print("  (DISPLAY 없음: 화면 시험은 건너뜀)")
+            print("  (DISPLAY 또는 PySide6 없음: 화면 시험은 건너뜀)")
     print("OK test_studio")
 
 
 def gui_smoke(found) -> None:
-    import matplotlib
-    matplotlib.use("TkAgg")
-    import tkinter as tk
-    root = tk.Tk()
-    app = studio.StudioApp(root)
-    for p in found:
-        app.engine.add(load_model(p))
-    app._rebuild()
-    root.update()
-    assert app.kpi["read_all"]["val"].cget("text").endswith("V")
-    app._set_value("cn", 30)
-    app.refresh()
+    os.environ.setdefault("QT_API", "pyside6")
+    from PySide6 import QtWidgets
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    win = studio.StudioWindow()
+    win.show()
+    win.load_models(found)
+
+    def wait(cond, n=1500):
+        for _ in range(n):
+            app.processEvents()
+            win._poll()
+            if cond():
+                return True
+            QtCore_sleep(10)
+        return False
+    assert wait(lambda: not win.busy and win.rows)
+    assert win.kpi["read_all"]["val"].text().endswith("V")
+    win.rows["cn"].set_value(30)
+    win.refresh()
     for i in range(5):
-        app.nb.select(i)
-        root.update()
-    for _ in range(1000):
-        root.update()
-        if not app.busy:
-            if "map" in app.last:
-                break
-            app.run_map()
-        root.after(20)
-    assert "map" in app.last
-    root.destroy()
+        win.tabs.setCurrentIndex(i)
+        app.processEvents()
+    win.tabs.setCurrentIndex(2)
+    assert wait(lambda: not win.busy)
+    win.run_map()
+    assert wait(lambda: not win.busy and "map" in win.last)
+    win.close()
     print("  화면: 5개 탭 그리기 OK")
+
+
+def QtCore_sleep(ms: int) -> None:
+    from PySide6 import QtCore
+    QtCore.QThread.msleep(ms)
 
 
 if __name__ == "__main__":
