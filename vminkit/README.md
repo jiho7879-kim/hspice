@@ -155,7 +155,7 @@ python vminkit/04_studio.py                                             # 화면
   - NBL (write assist, %) = 학습 데이터에 없는 가상 축. write 의 z = (μ + Vop × NBL%) / σ, read 에는 영향 없음.
     두 축 모두 sweep / Contour 축으로 고를 수 있다.
 - Global corner: `work_dir/00c_corners/corners.json` (00c 단계가 25°C 에서 뽑은 TT 대비 FFG/SSG/FSG/SFG 의
-  Vtsat 차이, cn·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
+  Vtsat 차이, cn·sk·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
   Global 개선 % 만큼 corner 가 TT 쪽으로 줄어든다 (offset × (1 − 개선%)).
 - 기준 [TT | Worst corner]: 현재 조건 Vmin, 1축 sweep, Contour 탭 안에서 고른다 (세 탭이 같이 바뀜).
   Worst corner = 왼쪽 조건을 TT 로 보고 TT + 4 corner 점 중 Vmin 이 가장 높은 값 (모드마다).
