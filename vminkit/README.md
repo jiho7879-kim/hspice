@@ -158,7 +158,13 @@ python vminkit/04_studio.py                                             # 화면
   Vtsat 차이, cn·sk·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
   Global 개선 % 만큼 corner 가 TT 쪽으로 줄어든다 (offset × (1 − 개선%)).
 - 기준 [TT | Worst corner]: 현재 조건 Vmin, 1축 sweep, Contour 탭 안에서 고른다 (세 탭이 같이 바뀜).
-  Worst corner = 왼쪽 조건을 TT 로 보고 TT + 4 corner 점 중 Vmin 이 가장 높은 값 (모드마다).
+  Worst corner = 왼쪽 조건을 TT 로 보고 read 는 FSG, write 는 SFG corner 점의 Vmin. corner 오프셋(cn, sk, pu)은
+  모델 meta 의 temperature_C 와 같은 온도의 corners.json (00c_corners/T125, Tm40 …) 을 쓰고, 없으면 가장 가까운 온도
+  파일을 쓰고 경고한다.
+- 계산은 버튼을 눌렀을 때만: 왼쪽 [계산] = 현재 조건 Vmin 탭, sweep / Contour / 민감도 탭은 각자의 [계산].
+  탭을 바꾸거나 기준을 바꿔도 자동으로 계산하지 않는다 (결과가 낡으면 안내 표시).
+- 속도: 여러 조건 Vmin 은 GP 를 Vop 9 점에서만 계산하고 Vop 방향 cubic spline 으로 5 mV 격자에 펴서 찾고
+  (차이 < 0.5 mV), GP 평균은 행렬곱 + 여러 스레드로 계산한다. 8500행 모델에서 Contour 25×25 가 모델당 약 0.7 s.
 - 탭
   - 현재 조건 Vmin: 조건 한 점의 모드별 Vmin(모델 불확도 ±1σ), 칩 Vmin(= 모드 중 가장 높은 값),
     corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).

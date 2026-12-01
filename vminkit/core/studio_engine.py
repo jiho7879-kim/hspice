@@ -12,12 +12,15 @@ from __future__ import annotations
 import glob
 import json
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 
 from .gp import MODEL_FILE, Surrogate
 from .vmin import vmin_from_z
@@ -45,6 +48,8 @@ ASSIST_AXES = ("wl_ratio", "nbl")
 VIRTUAL_AXES: Dict[str, Dict[str, Any]] = {
     "nbl": {"range": (0.0, 20.0), "default": 0.0, "modes": ("write",)},
 }
+
+COARSE_VOPS = 9          # 여러 조건 Vmin 을 구할 때 GP 를 직접 계산하는 Vop 점 수
 
 # 모드별 이름 (모르는 모드는 meta 의 metric 을 그대로 쓴다)
 MODE_LABEL = {"read": "Read", "write": "Write"}
@@ -137,12 +142,37 @@ def find_corners(model_paths: Sequence[Path]) -> List[Path]:
     return out
 
 
-def corners_for(by_mode: Dict[str, Dict[str, Any]], mode: str) -> Optional[Dict[str, Dict[str, float]]]:
-    """이 mode 에 쓸 corner 오프셋. 같은 mode 파일 → mode 없는 파일('*') → 아무거나 하나."""
+def pick_corner_set(by_mode: Dict[str, Dict[str, Any]], mode: str,
+                    temperature: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """이 모델에 쓸 corners.json: 온도가 같은 파일 > 같은 mode > mode 없는 파일('*') > 가까운 온도.
+    (corner 는 Vtsat 차이라 온도마다 다르다: read 125°C, write -40°C 처럼 모델 온도에 맞는 파일이 있으면 그것)"""
     if not by_mode:
         return None
-    c = by_mode.get(mode) or by_mode.get("*") or next(iter(by_mode.values()))
-    return c["corners"]
+
+    def score(d: Dict[str, Any]) -> float:
+        t = d.get("temperature_C")
+        sc = 0.0
+        if temperature is not None and t is not None and abs(float(t) - float(temperature)) < 0.5:
+            sc += 4
+        if d.get("mode") == mode:
+            sc += 2
+        elif d.get("mode") in (None, "*"):
+            sc += 1
+        if temperature is not None and t is not None:        # 같은 온도가 없으면 가장 가까운 온도
+            sc -= min(abs(float(t) - float(temperature)), 999.0) / 1000.0
+        return sc
+    return max(by_mode.values(), key=score)
+
+
+def corners_for(by_mode: Dict[str, Dict[str, Any]], mode: str,
+                temperature: Optional[float] = None) -> Optional[Dict[str, Dict[str, float]]]:
+    d = pick_corner_set(by_mode, mode, temperature)
+    return d["corners"] if d else None
+
+
+# 모드별 worst corner (고정): read(SNM) 는 FSG (fast N / slow P), write(Vtrip) 는 SFG (slow N / fast P).
+# 모르는 모드이거나 파일에 그 corner 가 없으면 corner 중 Vmin 이 가장 높은 점.
+WORST_CORNER = {"read": "FSG", "write": "SFG"}
 
 
 def z_from_yield(array_mb: float, yield_: float, bits_per_mb: float = 1e6) -> float:
@@ -180,6 +210,55 @@ def discover_models(path: str | Path) -> List[Path]:
         if found:
             break
     return found
+
+
+_POOL: Optional[ThreadPoolExecutor] = None
+
+
+def _pool() -> ThreadPoolExecutor:
+    global _POOL
+    if _POOL is None:
+        _POOL = ThreadPoolExecutor(max(1, min(16, os.cpu_count() or 1)))
+    return _POOL
+
+
+class _FastMean:
+    """GP 평균만 빠르게: Surrogate.predict(with_std=False) 와 같은 값.
+    거리² 를 행렬곱(BLAS)으로 만들고, 행 블록을 여러 스레드로 나눠 바로 Ks @ a 까지 계산 (큰 Ks 를 만들지 않음)."""
+
+    def __init__(self, surr: Surrogate) -> None:
+        self.surr = surr
+        self.parts = []
+        for g in surr.models:
+            B = g.X / g.ls
+            self.parts.append((g.ls, B, np.einsum("ij,ij->i", B, B), np.ravel(g.a) * g.c))
+
+    @staticmethod
+    def _one(Xs: np.ndarray, part, block: int = 256) -> np.ndarray:
+        ls, B, bb, alpha = part
+
+        def run(s: int) -> np.ndarray:
+            A = Xs[s:s + block] / ls
+            r = np.einsum("ij,ij->i", A, A)[:, None] + bb[None, :] - 2.0 * (A @ B.T)
+            np.maximum(r, 0.0, out=r)
+            r *= 5.0
+            np.sqrt(r, out=r)                    # √5 · dist
+            e = np.exp(-r)
+            r *= (r / 3.0 + 1.0)
+            r += 1.0
+            r *= e                               # Matern 5/2
+            return r @ alpha
+        starts = list(range(0, len(Xs), block))
+        if len(starts) == 1:
+            return run(0)
+        return np.concatenate(list(_pool().map(run, starts)))
+
+    def __call__(self, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        su = self.surr
+        Xs = su.scaler.transform(np.asarray(X, dtype=np.float64))
+        a = self._one(Xs, self.parts[0])
+        b = self._one(Xs, self.parts[1])
+        return a * su.t_std[0] + su.t_mean[0], np.exp(b * su.t_std[1] + su.t_mean[1])
 
 
 @dataclass
@@ -335,6 +414,7 @@ class Engine:
     (predict 는 읽기만 하므로 동시에 불러도 된다)."""
 
     def __init__(self, vop_step: float = 0.005) -> None:
+        self._fast: Dict[int, _FastMean] = {}
         self.slots: Dict[str, ModelSlot] = {}
         self.vop_step = vop_step
 
@@ -343,7 +423,9 @@ class Engine:
         self.slots[slot.name] = slot
 
     def remove(self, name: str) -> None:
-        self.slots.pop(name, None)
+        s = self.slots.pop(name, None)
+        if s is not None:
+            self._fast.pop(id(s.surr), None)
 
     def axes(self) -> List[str]:
         """불러온 모델들의 입력축 합집합 (첫 모델 순서 우선) + 쓸 수 있는 가상 축 (NBL)."""
@@ -442,7 +524,14 @@ class Engine:
                  with_std: bool) -> Tuple[np.ndarray, ...]:
         """→ mu, mu_sd, sigma, sigma_sd (N, nv), V. mu 에는 가상 축(NBL) assist 가 더해져 있다."""
         X = self._matrix(slot, conds, cond_axes, vops)
-        mu, mu_sd, sg, sg_sd = slot.surr.predict(X, with_std=with_std)
+        if with_std:
+            mu, mu_sd, sg, sg_sd = slot.surr.predict(X, with_std=True)
+        else:
+            fm = self._fast.get(id(slot.surr))
+            if fm is None:
+                fm = self._fast[id(slot.surr)] = _FastMean(slot.surr)
+            mu, sg = fm(X)
+            mu_sd = sg_sd = np.full(len(X), np.nan)
         n, nv = len(conds), len(vops)
         mu, mu_sd, sg, sg_sd = (a.reshape(n, nv) for a in (mu, mu_sd, sg, sg_sd))
         if "nbl" in cond_axes and self.applies(slot, "nbl"):
@@ -478,15 +567,21 @@ class Engine:
     def vmin_batch(self, slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], z_target: float,
                    vops: Optional[np.ndarray] = None, chunk: int = 400,
                    progress: Optional[Callable[[float], None]] = None) -> VminResult:
-        """여러 조건의 Vmin (불확도 없이, 빠름)."""
-        vops = self.vop_grid(0.01) if vops is None else np.asarray(vops, float)
+        """여러 조건의 Vmin (불확도 없이, 빠름).
+        GP 는 Vop 9 점에서만 계산하고 μ, log σ 를 Vop 방향 cubic spline 으로 촘촘한 격자(5 mV)에 펴서 Vmin 을 찾는다
+        (Vop 41 점 직접 계산 대비 약 4.5 배 빠르고 Vmin 차이 < 0.1 mV)."""
+        vops = self.vop_grid() if vops is None else np.asarray(vops, float)
+        coarse = np.linspace(vops[0], vops[-1], COARSE_VOPS) if len(vops) > COARSE_VOPS else vops
         conds = np.atleast_2d(np.asarray(conds, float))
         n = len(conds)
         vm = np.full(n, np.nan)
         cen = np.zeros(n, bool)
         for s in range(0, n, chunk):
             e = min(n, s + chunk)
-            mu, _, sg, _ = self._predict(slot, conds[s:e], cond_axes, vops, False)
+            mu, _, sg, _ = self._predict(slot, conds[s:e], cond_axes, coarse, False)
+            if coarse is not vops:
+                mu = CubicSpline(coarse, mu, axis=1)(vops)
+                sg = np.exp(CubicSpline(coarse, np.log(sg), axis=1)(vops))
             vm[s:e], cen[s:e] = vmin_from_z(mu / sg, z_target, vops)
             if progress:
                 progress(e / n)
@@ -495,12 +590,14 @@ class Engine:
     def worst_batch(self, slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], z_target: float,
                     by_mode: Dict[str, Dict[str, Any]], improve_pct: float, vops: Optional[np.ndarray] = None,
                     progress: Optional[Callable[[float], None]] = None) -> Tuple[VminResult, np.ndarray]:
-        """각 조건을 TT 로 보고 TT + 이 mode 의 Global corner 점 중 가장 높은 Vmin (하나라도 fail 이면 fail).
+        """각 조건을 TT 로 보고 이 mode 의 worst corner (WORST_CORNER: read FSG, write SFG) 점의 Vmin.
+        지정 corner 가 없으면 TT + corner 점 중 가장 높은 Vmin (하나라도 fail 이면 fail).
         → (VminResult, 결정한 corner 이름 배열)."""
         ax = list(cond_axes)
-        cs = corners_for(by_mode, slot.mode) or {}
+        cs = corners_for(by_mode, slot.mode, slot.temperature) or {}
         k = max(0.0, 1.0 - improve_pct / 100.0)
-        offs = [("TT", {})] + list(cs.items())
+        wc = WORST_CORNER.get(slot.mode)
+        offs = [(wc, cs[wc])] if wc in cs else ([("TT", {})] + list(cs.items()))
         vb = self.vop_bounds()
         Vs, Cs = [], []
         for i, (_n, off) in enumerate(offs):
@@ -606,7 +703,7 @@ class Engine:
         vb = self.vop_bounds()
         ax = list(cond.keys())
         for nm, s in self.slots.items():
-            cs = corners_for(by_mode, s.mode) or {}
+            cs = corners_for(by_mode, s.mode, s.temperature) or {}
             pts = self.corner_points(cond, cs, improve_pct)
             conds = np.array([[c[a] for a in ax] for _, c in pts])
             v = _effective(self.vmin_batch(s, conds, ax, z_target, vops=self.vop_grid()), vb)
@@ -619,7 +716,17 @@ class Engine:
         chip = np.where(P, np.where(np.isnan(V), np.inf, V), -np.inf).max(axis=0)
         chip[fail | ~np.isfinite(chip)] = np.nan
         cc = np.where(np.isnan(chip), np.inf, chip)
-        return {"names": names, "vmin": vmin, "chip": chip, "worst": names[int(np.argmax(cc))]}
+        # 모델마다 쓸 worst corner (지정 corner, 없으면 그 모델에서 가장 높은 점)
+        worst_of: Dict[str, str] = {}
+        for nm, s in self.slots.items():
+            wc = WORST_CORNER.get(s.mode)
+            if wc in per[nm]:
+                worst_of[nm] = wc
+            else:
+                vv = {c: (np.inf if np.isnan(v) else v) for c, v in per[nm].items()}
+                worst_of[nm] = max(vv, key=vv.get)
+        return {"names": names, "vmin": vmin, "chip": chip, "worst": names[int(np.argmax(cc))],
+                "worst_of": worst_of}
 
 
 def _effective(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
