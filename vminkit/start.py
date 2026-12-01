@@ -284,11 +284,6 @@ def m_corner_mc(c: str, cfg) -> None:
         a.append("--force")
     if i == 2:
         a += ["--workers", str(ask("병렬 프로세스 수", 4, int))]
-    if i == 3:
-        j = choose("보정 방식", ["auto (데이터로 판정)", "vop (논문 방식, Vop 별 평균만)", "gp (local 축 의존까지)"], default=0)
-        if j < 0:
-            return
-        a += ["--method", ["auto", "vop", "gp"][j]]
     run("00d_corner_mc.py", a)
 
 
