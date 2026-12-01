@@ -23,14 +23,18 @@ from test_gen_decks import INCLUDE  # noqa: E402
 
 VTSAT = """.param are_you_monte=#ARE_YOU_MONTE#
 .lib "/#SPICE_LIB#" #CORNER#
+.param PU_deltal='#TR_DELTAL_PU_NM#*1n'
+.param PG_deltal='#TR_DELTAL_PG_NM#*1n'
+.param PD_deltal='#TR_DELTAL_PD_NM#*1n'
 .dc vg 0 VOP 0.001
-.measure dc vtsat_n find v(g) when i(mn)=1u
-.measure dc vtsat_p find v(g) when i(mp)=-1u
+.measure dc vtsat1_pu find v(g) when i(mp)=-1u
+.measure dc vtsat1_pg find v(g) when i(mg)=1u
+.measure dc vtsat1_pd find v(g) when i(md)=1u
 .end
 """
-# corner 별 (NFET, PFET) Vtsat (V). TT 0.30 / -0.32
-VT = {"tt": (0.300, -0.320), "ffg": (0.264, -0.276), "ssg": (0.336, -0.365),
-      "fsg": (0.271, -0.358), "sfg": (0.332, -0.283)}
+# corner 별 (PG, PD, PU) Vtsat (V). TT 0.30 / 0.29 / -0.32
+VT = {"tt": (0.300, 0.290, -0.320), "ffg": (0.266, 0.252, -0.276), "ssg": (0.336, 0.326, -0.365),
+      "fsg": (0.273, 0.259, -0.358), "sfg": (0.334, 0.320, -0.283)}
 
 
 def main():
@@ -46,7 +50,9 @@ def main():
             if v == "TODO":
                 vals[k] = "lib.l" if k == "SPICE_LIB" else 1
         vals.pop("CORNER", None)
-        cfg["corners"] = {"template": str(tmp / "vtsat.tpl"), "values": {"ARE_YOU_MONTE": 0},
+        cfg["corners"] = {"template": str(tmp / "vtsat.tpl"),
+                          "values": {"ARE_YOU_MONTE": 0, "TR_DELTAL_PU_NM": 0, "TR_DELTAL_PG_NM": 0,
+                                     "TR_DELTAL_PD_NM": 0},
                           "deck_out_dir": str(tmp / "vt")}
         cp = tmp / "node.json"
         cp.write_text(json.dumps(cfg))
@@ -59,21 +65,23 @@ def main():
         assert ".param VTMSKEW_PU1='(0) + (0)'" in txt and ".param VTSLSKEW_PG1='(1) + (0)'" in txt
         assert "are_you_monte=0" in txt
         for d in decks:
-            n, p = VT[d.stem.split("_")[-1].lower()]
-            d.with_suffix(".md0").write_text(f"$DATA1\n.TITLE 'x'\nindex vtsat_n vtsat_p temper alter#\n"
-                                             f"1 {n} {p} 25 1\n")
+            g, dd, p = VT[d.stem.split("_")[-1].lower()]
+            d.with_suffix(".md0").write_text(f"$DATA1\n.TITLE 'x'\nindex vtsat1_pu vtsat1_pg vtsat1_pd temper alter#\n"
+                                             f"1 {p} {g} {dd} 25 1\n")
         corners.main(["extract", "--config", str(cp)])
         res = json.loads((tmp / "work" / "00c_corners" / "corners.json").read_text(encoding="utf-8"))
         c = res["corners"]
         assert set(c) == {"FFG", "SSG", "FSG", "SFG"}
-        assert abs(c["FSG"]["cn"] - (-29.0)) < 1e-6 and abs(c["FSG"]["pu"] - 38.0) < 1e-6, c["FSG"]
+        # FSG: dPG -27, dPD -31 → cn -29, sk +2 ; dPU +38
+        assert abs(c["FSG"]["cn"] - (-29.0)) < 1e-6 and abs(c["FSG"]["sk"] - 2.0) < 1e-6, c["FSG"]
+        assert abs(c["FSG"]["pu"] - 38.0) < 1e-6, c["FSG"]
         assert abs(c["SFG"]["cn"] - 32.0) < 1e-6 and abs(c["SFG"]["pu"] - (-37.0)) < 1e-6, c["SFG"]
         assert res["reference"] == "TT" and res["temperature_C"] == 25 and not res["warnings"]
-        assert res["vtsat_mV"]["TT"] == {"nfet": 300.0, "pfet": -320.0}
+        assert res["vtsat_mV"]["TT"] == {"pg": 300.0, "pd": 290.0, "pu": -320.0}, res["vtsat_mV"]["TT"]
         print((tmp / "work" / "00c_corners" / "corners.md").read_text(encoding="utf-8"))
 
-        # nfet / pfet 측정 이름이 바뀌면 부호 경고
-        cfg["corners"]["result"] = {"nfet": "vtsat_p", "pfet": "vtsat_n"}
+        # PU 와 PG 측정 이름이 바뀌면 부호 경고
+        cfg["corners"]["result"] = {"pu": "vtsat1_pg", "pg": "vtsat1_pu", "pd": "vtsat1_pd"}
         cp.write_text(json.dumps(cfg))
         corners.main(["extract", "--config", str(cp)])
         res = json.loads((tmp / "work" / "00c_corners" / "corners.json").read_text(encoding="utf-8"))

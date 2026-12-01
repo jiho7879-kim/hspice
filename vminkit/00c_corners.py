@@ -23,10 +23,14 @@
     "corner_values": {"TT": "tt", ...},      #CORNER# 에 들어갈 fixed corner 이름 (기본: 이름 소문자)
     "temperature_C": 25,                     Vtsat 를 뽑을 온도 (#TEMP#)
     "vdd": 0.75,                             VDDA / VOP 로 쓸 전압 (기본: doe.vops 최댓값)
-    "values": {"ARE_YOU_MONTE": 0},          그 밖에 이 덱에만 쓸 값 (deck_template.values 위에 덮어씀)
+    "values": {"ARE_YOU_MONTE": 0, "TR_DELTAL_PU_NM": 0, ...}
+                                             그 밖에 이 덱에만 쓸 값 (deck_template.values 위에 덮어씀)
     "deck_out_dir": "/path/to/vtsat_decks",  덱 쓸 폴더 (기본 work_dir/00c_corners/decks)
     "sim_dirs": ["/path/to/vtsat_decks"],    결과 찾을 폴더 (기본 deck_out_dir)
-    "result": {"pattern": "{stem}.md0", "nfet": "vtsat_n", "pfet": "vtsat_p", "unit": "V"}
+    "result": {"pattern": "{stem}.md0", "pu": "vtsat1_pu", "pg": "vtsat1_pg", "pd": "vtsat1_pd",
+               "unit": "V"}
+  PG·PD Vtsat 를 따로 재므로 덱 정의(PG = cn + sk, PD = cn - sk)를 그대로 거꾸로 쓴다:
+      cn = (dPG + dPD) / 2,  sk = (dPG - dPD) / 2,  pu = d|PU|   (d = corner - TT, mV)
   }
 
 출력: work_dir/00c_corners/corners.json  (GUI 가 읽음, read·write 공통), corners.md
@@ -73,8 +77,9 @@ def _ccfg(cfg: Dict[str, Any]) -> Dict[str, Any]:
     c.setdefault("sim_dirs", [c["deck_out_dir"]])
     r = dict(c.get("result") or {})
     r.setdefault("pattern", "{stem}.md0")
-    r.setdefault("nfet", "vtsat_n")
-    r.setdefault("pfet", "vtsat_p")
+    r.setdefault("pu", "vtsat1_pu")
+    r.setdefault("pg", "vtsat1_pg")
+    r.setdefault("pd", "vtsat1_pd")
     r.setdefault("unit", "V")
     c["result"] = r
     return c
@@ -140,8 +145,7 @@ def extract(cfg: Dict[str, Any]) -> None:
             if not hits:
                 raise SystemExit(f"{name}: 결과 파일이 없습니다 ({r['pattern'].format(stem=stem)}, "
                                  f"찾은 폴더 {c['sim_dirs']})")
-            vt[name] = {"nfet": _value(hits[0], r["nfet"]) * scale,
-                        "pfet": _value(hits[0], r["pfet"]) * scale}
+            vt[name] = {d: _value(hits[0], r[d]) * scale for d in ("pg", "pd", "pu")}
             files[name] = str(hits[0])
         tt = vt["TT"]
         corners: Dict[str, Dict[str, float]] = {}
@@ -149,15 +153,17 @@ def extract(cfg: Dict[str, Any]) -> None:
         for name in c["names"]:
             if name == "TT":
                 continue
-            cn = vt[name]["nfet"] - tt["nfet"]
-            pu = abs(vt[name]["pfet"]) - abs(tt["pfet"])
-            corners[name] = {"cn": round(cn, 3), "pu": round(pu, 3)}
+            dpg = vt[name]["pg"] - tt["pg"]
+            dpd = vt[name]["pd"] - tt["pd"]
+            cn, sk = (dpg + dpd) / 2, (dpg - dpd) / 2
+            pu = abs(vt[name]["pu"]) - abs(tt["pu"])
+            corners[name] = {"cn": round(cn, 3), "sk": round(sk, 3), "pu": round(pu, 3)}
             # 이름 규칙: 첫 글자 NFET, 둘째 PFET. F = 빠름(Vt 낮음, 음수), S = 느림(양수)
             if len(name) >= 2 and name[0] in "FS" and name[1] in "FS":
                 for lab, val, ch in (("cn", cn, name[0]), ("pu", pu, name[1])):
                     if (ch == "F" and val > 0) or (ch == "S" and val < 0):
                         warns.append(f"{name} 의 {lab} = {val:+.1f} mV 가 이름({ch})과 부호가 반대 "
-                                     f"(측정 이름 nfet/pfet 이 바뀌었거나 부호 규칙 확인 필요)")
+                                     f"(측정 이름 pu/pg/pd 가 바뀌었거나 부호 규칙 확인 필요)")
         t = c["temperature_C"]
         res = {"node": cfg["node"], "temperature_C": t, "reference": "TT", "source": "Vtsat",
                "vdd": float(c["vdd"]), "unit": "mV", "corners": corners,
@@ -167,7 +173,7 @@ def extract(cfg: Dict[str, Any]) -> None:
         out.mkdir(parents=True, exist_ok=True)
         (out / "corners.json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
         write_md(res, cfg, out / "corners.md")
-        print(f"{t} °C: " + ", ".join(f"{k} (cn {v['cn']:+.1f}, pu {v['pu']:+.1f})"
+        print(f"{t} °C: " + ", ".join(f"{k} (cn {v['cn']:+.1f}, sk {v['sk']:+.1f}, pu {v['pu']:+.1f})"
                                                for k, v in corners.items()) + f" mV → {out}/corners.json")
         for w in warns:
             print(f"  [주의] {w}")
@@ -178,15 +184,17 @@ def write_md(res: Dict[str, Any], cfg: Dict[str, Any], path: Path) -> None:
     lines = [f"# 00c_corners · {res['node']} (fixed corner, {res['temperature_C']} °C)", "",
              f"Vtsat 기준 corner 위치 (TT 대비, mV). VDD {res['vdd']:g} V. read·write 모델 공통 "
              "(cn·pu 축이 25 °C Vt 기준).", "",
-             "| corner | NFET Vtsat | PFET Vtsat | cn (NFET Vt shift) | pu (PFET Vt shift) |",
-             "| --- | --- | --- | --- | --- |",
-             f"| TT | {res['vtsat_mV']['TT']['nfet']:.2f} | {res['vtsat_mV']['TT']['pfet']:.2f} | 0 | 0 |"]
+             "| corner | PG Vtsat | PD Vtsat | PU Vtsat | cn (NFET Vt shift) | sk (PD,PG skew) | pu (PFET Vt shift) |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    vt = res["vtsat_mV"]
+    lines.append(f"| TT | {vt['TT']['pg']:.2f} | {vt['TT']['pd']:.2f} | {vt['TT']['pu']:.2f} | 0 | 0 | 0 |")
     for k, v in res["corners"].items():
-        lines.append(f"| {k} | {res['vtsat_mV'][k]['nfet']:.2f} | {res['vtsat_mV'][k]['pfet']:.2f} | "
-                     f"{v['cn']:+.2f} | {v['pu']:+.2f} |")
+        lines.append(f"| {k} | {vt[k]['pg']:.2f} | {vt[k]['pd']:.2f} | {vt[k]['pu']:.2f} | "
+                     f"{v['cn']:+.2f} | {v['sk']:+.2f} | {v['pu']:+.2f} |")
     out = [k for k, v in res["corners"].items()
-           if not (r["cn"][0] <= v["cn"] <= r["cn"][1] and r["pu"][0] <= v["pu"] <= r["pu"][1])]
-    lines += ["", f"학습 범위: cn {r['cn']}, pu {r['pu']} mV. "
+           if not (r["cn"][0] <= v["cn"] <= r["cn"][1] and r["pu"][0] <= v["pu"] <= r["pu"][1]
+                   and r["sk"][0] <= v["sk"] <= r["sk"][1])]
+    lines += ["", f"학습 범위: cn {r['cn']}, sk {r['sk']}, pu {r['pu']} mV. "
               + (f"**범위 밖 corner: {out}** → 모델이 외삽하므로 doe.ranges 를 넓혀야 한다." if out
                  else "모든 corner 가 학습 범위 안에 있다.")]
     lines += [f"- [주의] {w}" for w in res["warnings"]]
