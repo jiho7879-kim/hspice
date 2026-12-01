@@ -164,5 +164,31 @@
       "value_unit": "V",
       "snm_floor_mV": null
     }
+  },
+  "corners": {
+    "_note": "Global corner 위치(Vtsat 기준). 00c_corners.py 참고",
+    "template": "/path/to/vtsat.tpl",
+    "use_include": true,
+    "names": [
+      "TT",
+      "FFG",
+      "SSG",
+      "FSG",
+      "SFG"
+    ],
+    "vdd": 0.75,
+    "values": {
+      "ARE_YOU_MONTE": 0
+    },
+    "deck_out_dir": "/path/to/vtsat_decks",
+    "sim_dirs": [
+      "/path/to/vtsat_decks"
+    ],
+    "result": {
+      "pattern": "{stem}.md0",
+      "nfet": "vtsat_n",
+      "pfet": "vtsat_p",
+      "unit": "V"
+    }
   }
 }

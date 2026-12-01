@@ -53,9 +53,11 @@ def _train_module():
     return mod
 
 
-def vmin_errors(ho, mu_p, sg_p, sig_col: str, zt: float) -> np.ndarray:
-    """hold-out 조건별 Vmin 오차 (mV), censored·fail 제외."""
+def vmin_errors(ho, mu_p, sg_p, sig_col: str, zt: float, box=None) -> np.ndarray:
+    """hold-out 조건별 Vmin 오차 (mV), censored·fail 제외. box = (cn_lo, cn_hi, pu_lo, pu_hi) 면 그 안만."""
     ho = ho.assign(_mp=mu_p, _sp=sg_p)
+    if box is not None:
+        ho = ho[(ho["cn"] >= box[0]) & (ho["cn"] <= box[1]) & (ho["pu"] >= box[2]) & (ho["pu"] <= box[3])]
     err = []
     for _, g in ho.groupby("cond_id"):
         g = g.sort_values("vop")
@@ -106,6 +108,14 @@ def run(cfg: Dict[str, Any], mode: str, a) -> None:
     cols = MODEL_AXES + ["vop"]
     Xh = ho[cols].to_numpy(float)
     zt = cfg["z_target"]
+    box = None
+    cj = Path(cfg["work_dir"]) / "00c_corners" / mode / "corners.json"
+    if cj.exists():
+        cc = json.loads(cj.read_text(encoding="utf-8"))["corners"].values()
+        box = (min(v["cn"] for v in cc), max(v["cn"] for v in cc),
+               min(v["pu"] for v in cc), max(v["pu"] for v in cc))
+        notes.append(f"corner box (cn {box[0]:+.0f}~{box[1]:+.0f}, pu {box[2]:+.0f}~{box[3]:+.0f} mV, "
+                     f"`{cj}`) 안의 hold-out 조건만 따로 P90 을 잰다")
     sizes = sorted({min(int(s), n_all) for s in a.sizes.split(",")} | {n_all})
     print(f"[{mode}] 조건 {n_all}개, hold-out {len(np.unique(groups[test]))}조건 고정, 크기 {sizes}")
 
@@ -133,6 +143,10 @@ def run(cfg: Dict[str, Any], mode: str, a) -> None:
              "vmin_p90_mV": float(np.percentile(np.abs(e), 90)) if len(e) else float("nan"),
              "vmin_max_mV": float(np.abs(e).max()) if len(e) else float("nan"),
              "vmin_scored": int(len(e)), "seconds": round(dt, 1)}
+        if box is not None:
+            eb = vmin_errors(ho, mu * 1e3, sg * 1e3, sig_col, zt, box)
+            r["box_vmin_p90_mV"] = float(np.percentile(np.abs(eb), 90)) if len(eb) else float("nan")
+            r["box_scored"] = int(len(eb))
         rows.append(r)
         print(f"  N={n:5d} (train {r['train_conditions']}조건): mu {r['mu_rmse_mV']:.3f} | sigma "
               f"{r['sigma_rmse_mV']:.3f} | Vmin RMSE {r['vmin_rmse_mV']:.2f} P90 {r['vmin_p90_mV']:.2f} mV "
@@ -177,6 +191,9 @@ def write_md(res, mode, rec, best, tol, notes, cfg, path: Path) -> None:
     lines += [f"| {int(r.decks_per_vop)} | {int(r.train_conditions)} | {r.mu_rmse_mV:.3f} | "
               f"{r.sigma_rmse_mV:.3f} | {r.vmin_rmse_mV:.2f} | {r.vmin_p50_mV:.2f} / {r.vmin_p90_mV:.2f} / {r.vmin_max_mV:.1f} | "
               f"{r.seconds:.0f} s |" for r in res.itertuples()]
+    if "box_vmin_p90_mV" in res.columns:
+        lines += ["", "corner box 안의 hold-out 조건만 본 Vmin |오차| P90 (mV): " + ", ".join(
+            f"{int(r.decks_per_vop)}개 {r.box_vmin_p90_mV:.2f} ({int(r.box_scored)}조건)" for r in res.itertuples())]
     lines += ["", f"**권장: Vop 당 {rec}개** (총 {rec * n_vop}개 시뮬레이션). 가장 많이 쓴 경우의 Vmin |오차| P90 "
               f"{best:.2f} mV 보다 {tol:.2f} mV (10 % 또는 0.5 mV 중 큰 값) 이상 나빠지지 않는 가장 작은 덱 수. 단위 mV. RMSE 는 오차가 큰 조건 몇 개에 크게 흔들리니 P90 을 기준으로 본다.",
               "", "다음 노드에서는 설정의 doe.n_cond 를 그대로 두고 `00_gen_decks.py --limit <권장 수>` 로 "
