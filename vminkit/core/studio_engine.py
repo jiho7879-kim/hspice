@@ -271,6 +271,8 @@ class ModelSlot:
     axes: List[str] = field(default_factory=list)       # Vop 를 뺀 입력축 (모델 순서)
     vops: List[float] = field(default_factory=list)
     ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+    corr: Any = None          # 00d_corner_mc 의 signoff corner 보정 (CornerCorrection, 없으면 None)
+    corr_path: Optional[Path] = None
 
     @property
     def mode(self) -> str:
@@ -297,8 +299,12 @@ class ModelSlot:
     def summary(self) -> str:
         m = self.meta
         t = f", {self.temperature:g}°C" if self.temperature is not None else ""
+        c = ""
+        if self.corr is not None:
+            names = ", ".join(getattr(k, "name", "?") for k in getattr(self.corr, "corners", []))
+            c = f" · corner 보정 적용됨 ({names})"
         return (f"{self.title}{t} · train {m.get('n_train', '?')}행 · "
-                f"{m.get('created', '')}")
+                f"{m.get('created', '')}{c}")
 
 
 CACHE_VERSION = 1
@@ -386,8 +392,18 @@ def load_model(path: str | Path, cache: bool = True, log: Optional[Callable[[str
     axes = [c for i, c in enumerate(cols) if i != vc]
     ranges = {c: (float(v[0]), float(v[1])) for c, v in meta.get("ranges", {}).items()}
     vops = [float(v) for v in meta.get("vops", [])] or [ranges["vop"][0], ranges["vop"][1]]
-    return ModelSlot(name=path.parent.name, path=path, surr=surr, meta=meta, axes=axes,
+    slot = ModelSlot(name=path.parent.name, path=path, surr=surr, meta=meta, axes=axes,
                      vops=sorted(vops), ranges=ranges)
+    # signoff corner 보정 (00d_corner_mc 가 만든 correction.pkl, 선택). 없거나 못 읽으면 보정 없이.
+    try:
+        from .corner_correction import find_correction, load_correction
+        cp = find_correction(path, slot.mode)
+        if cp is not None:
+            slot.corr, slot.corr_path = load_correction(cp), cp
+            (log or (lambda m: None))(f"corner 보정 불러옴: {cp}")
+    except Exception as ex:  # noqa: BLE001
+        (log or (lambda m: None))(f"corner 보정을 읽지 못해 보정 없이 씁니다: {ex}")
+    return slot
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +431,7 @@ class Engine:
 
     def __init__(self, vop_step: float = 0.005) -> None:
         self._fast: Dict[int, _FastMean] = {}
+        self.use_corr = True          # corner 보정(correction.pkl) 사용
         self.slots: Dict[str, ModelSlot] = {}
         self.vop_step = vop_step
 
@@ -532,6 +549,9 @@ class Engine:
                 fm = self._fast[id(slot.surr)] = _FastMean(slot.surr)
             mu, sg = fm(X)
             mu_sd = sg_sd = np.full(len(X), np.nan)
+        if slot.corr is not None and self.use_corr:
+            # 주 GP 는 그대로, corner MC 잔차를 더한다 (TT 에서 0, corner 방향으로 선형, std 는 그대로)
+            mu, sg = slot.corr.apply(X, mu, sg)
         n, nv = len(conds), len(vops)
         mu, mu_sd, sg, sg_sd = (a.reshape(n, nv) for a in (mu, mu_sd, sg, sg_sd))
         if "nbl" in cond_axes and self.applies(slot, "nbl"):
