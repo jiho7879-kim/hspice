@@ -193,7 +193,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--scale", type=float, default=None, help="화면 배율 (예: 1.25). 글자가 너무 작거나 클 때")
     ap.add_argument("--no-cache", action="store_true",
                     help="GP 행렬 캐시(model.pkl 옆 studio_cache/)를 쓰지도 만들지도 않음")
+    ap.add_argument("--device", choices=["auto", "cpu", "cuda"], default=None,
+                    help="계산 장치. auto(기본) = torch + CUDA GPU 가 있으면 GPU, 없으면 CPU")
+    ap.add_argument("--bench", action="store_true",
+                    help="화면 없이 계산 시간만 재서 출력 (모델 열기 / 현재 조건 / Contour 25×25 / sweep)")
     a = ap.parse_args(argv)
+    if a.device:
+        os.environ["VMINKIT_DEVICE"] = a.device
+    if a.bench:
+        from core.studio_engine import discover_models
+        ps = (discover_models(a.config) if a.config else []) + [Path(p) for p in a.model]
+        if not ps:
+            raise SystemExit("--bench 는 --config 또는 --model 이 필요합니다")
+        bench(ps, cache=not a.no_cache, vop_step=a.vop_step)
+        return
 
     if a.scale:
         os.environ["QT_SCALE_FACTOR"] = str(a.scale)
@@ -223,6 +236,49 @@ def main(argv: Optional[List[str]] = None) -> None:
         from PySide6 import QtCore
         QtCore.QTimer.singleShot(150, lambda: win.load_models(paths))
     sys.exit(app.exec())
+
+
+def bench(paths: List[Path], cache: bool = True, vop_step: float = 0.005) -> Dict[str, float]:
+    """화면 없이 GUI 와 같은 계산의 시간을 잰다 (속도 문제를 알려 줄 때 이 출력을 붙여 주세요)."""
+    import time
+
+    import numpy as np
+
+    from core import accel
+    from core.studio_engine import Engine, find_corners, load_corners, load_model
+    print(f"계산 장치: {accel.describe()}")
+    eng = Engine(vop_step=vop_step)
+    out: Dict[str, float] = {}
+    t = time.time()
+    for p in paths:
+        t1 = time.time()
+        s = load_model(p, cache=cache)
+        eng.add(s)
+        print(f"  열기 {s.name}: {time.time() - t1:.2f} s  (train {len(s.surr.x_train):,}행)")
+    out["load"] = time.time() - t
+    cond = {a: eng.default_value(a) for a in eng.axes()}
+    z = eng.default_z() or 6.0
+    sets: Dict[str, Any] = {}
+    for cp in find_corners([s.path for s in eng.slots.values()]):
+        d = load_corners(cp)
+        sets[f"{d['mode']}@{d.get('temperature_C')}"] = d
+
+    def run(name, fn):
+        fn()                                   # 첫 호출(준비) 은 빼고
+        t0 = time.time()
+        fn()
+        out[name] = time.time() - t0
+        print(f"  {name:<24s} {out[name]:6.2f} s")
+    run("현재 조건 (곡선+불확도)", lambda: [eng.curves(s, cond, z) for s in eng.slots.values()])
+    if sets:
+        run("corner 표", lambda: eng.corner_vmin(cond, sets, 0.0, z))
+    xa, ya = ([a for a in ("cn", "pu") if a in cond] + list(cond))[:2]
+    xs = np.linspace(*eng.axis_range(xa), 25)
+    ys = np.linspace(*eng.axis_range(ya), 25)
+    run(f"Contour 25x25 ({xa}, {ya})", lambda: eng.plane(cond, xa, xs, ya, ys, z))
+    run(f"1축 sweep 81점 ({xa})", lambda: eng.sweep(cond, xa, np.linspace(*eng.axis_range(xa), 81), z))
+    run("민감도", lambda: eng.sensitivity(cond, z))
+    return out
 
 
 def _mpl_setup(font: Optional[str]) -> None:
@@ -2252,7 +2308,8 @@ if _QT:
                 self._rebuild()
                 if errs:
                     QW.QMessageBox.warning(self, "Vmin Studio", "못 연 모델:\n\n" + "\n".join(errs))
-            self._run(label or f"모델 {len(paths)}개 불러오기", work, done)
+            from core import accel
+            self._run(label or f"모델 {len(paths)}개 불러오기 [계산 장치: {accel.describe()}]", work, done)
 
         # -- 파일 바뀜 감시 ----------------------------------------------------------
         @staticmethod
@@ -2332,6 +2389,7 @@ if _QT:
                      f"행        전체 {m.get('n_rows')}, train {m.get('n_train')}, hold-out {m.get('n_holdout')}",
                      f"z 목표    {m.get('z_target')}  ({m.get('yield_target')})",
                      f"Vop       {', '.join(_fmt(v, 3) for v in s.vops)}",
+                     f"계산 장치 {__import__('core.accel', fromlist=['describe']).describe()}",
                      f"sigma 열  {m.get('sigma_col')}   sigma QC {m.get('sigma_qc')}"]
             nz = m.get("noise", {})
             if nz:
