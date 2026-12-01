@@ -83,6 +83,8 @@ python vminkit/01_extract.py --config vminkit/configs/my_node.json --workers 8
 | `qc_<mode>.png` | mu / sigma / z 분포, Vop 곡선 |
 | `samples_<mode>.npz` | `--save-samples` 일 때 덱별 원시 MC 표본 |
 
+축 값: sim_dirs 나 deck_out_dir 에 00_gen_decks 가 쓴 `conditions_<mode>.csv` 가 있으면 덱 이름으로 찾아 그 값을 쓴다 (덱 .param 을 다시 읽으면 템플릿 문법에 따라 틀릴 수 있음. 실제로 VTSLSKEW 가 0 으로 읽혀 sigma 학습이 실패한 적 있음). 덱에서 읽은 값과 다르면 QC 에 `deck_axes_differ_from_conditions` 로 남는다.
+
 QC 는 문제를 표시만 하고 자동으로 고치지 않는다. 이미 결과가 있으면 멈추고, `--force` 를 줘야 덮어쓴다.
 
 ## 2단계: 학습

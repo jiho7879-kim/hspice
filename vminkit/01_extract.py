@@ -101,6 +101,11 @@ def extract_mode(cfg: Dict[str, Any], name: str, out_dir: Path,
     for c in ("mu", "sigma", "median", "sigma_robust"):
         df[c] = df[c] * vscale
 
+    # 00_gen_decks 가 덱과 함께 쓴 conditions_<mode>.csv 가 있으면 축 값은 그 표를 쓴다.
+    # 덱 .param 을 다시 읽는 방식은 템플릿 문법(곱셈, 같은 이름 재정의 등)에 따라 틀릴 수 있어서,
+    # 생성할 때의 값이 정답이다. 덱에서 읽은 값과 다르면 QC 에 남긴다.
+    issues += apply_conditions(df, cfg, m, name)
+
     # 조건 id: 9D 값이 같으면 같은 조건 (Vop 만 다름)
     ok_axes = df[AXES].notna().all(axis=1)
     df["cond_id"] = -1
@@ -125,6 +130,49 @@ def extract_mode(cfg: Dict[str, Any], name: str, out_dir: Path,
     plot_qc(df, name, m, out_dir / f"qc_{name}.png")
     write_report(df, iss, name, m, cfg, out_dir / f"qc_{name}.md")
     print(f"[{name}] → {out_dir}/dataset_{name}.csv, qc_{name}.md")
+
+
+def apply_conditions(df, cfg: Dict[str, Any], m: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
+    import pandas as pd
+
+    cands = [Path(d) / f"conditions_{name}.csv" for d in m["sim_dirs"]]
+    cands.append(Path(m.get("deck_out_dir") or Path(cfg["work_dir"]) / "00_gen_decks" / name)
+                 / f"conditions_{name}.csv")
+    files = []
+    for f in cands:
+        if f.exists() and f.resolve() not in [x.resolve() for x in files]:
+            files.append(f)
+    out: List[Dict[str, Any]] = []
+    if not files:
+        print(f"[{name}] conditions_{name}.csv 없음 → 축 값은 덱 .param 에서 읽은 값 사용")
+        return out
+    c = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+    c["deck"] = c["deck_file"].astype(str).str.replace(r"\.in$", "", regex=True)
+    c = c.drop_duplicates("deck").set_index("deck")
+    hit = df["deck"].isin(c.index)
+    print(f"[{name}] 축 값: {', '.join(str(f) for f in files)} 에서 {int(hit.sum())}/{len(df)}개 덱")
+    cols = [a for a in AXES if a in c.columns]
+    diff_count = {}
+    for a in cols:
+        gen = df.loc[hit, "deck"].map(c[a]).astype(float)
+        old = df.loc[hit, a].astype(float)
+        bad = ~np.isclose(old.to_numpy(), gen.to_numpy(), atol=1e-4, equal_nan=False)
+        diff_count[a] = int(bad.sum())
+        df.loc[hit, a] = gen.to_numpy()
+    if "vop" in c.columns:
+        df.loc[hit, "vop"] = df.loc[hit, "deck"].map(c["vop"]).astype(float).to_numpy()
+    bad_axes = {a: n for a, n in diff_count.items() if n}
+    if bad_axes:
+        msg = ", ".join(f"{a} {n}개" for a, n in bad_axes.items())
+        print(f"  [주의] 덱 .param 에서 읽은 값이 생성 값과 다른 축: {msg} → 생성 값으로 바꿈")
+        for d in df.loc[hit, "deck"].head(1):
+            out.append({"deck": d, "sim_dir": "", "kind": "deck_axes_differ_from_conditions",
+                        "detail": f"덱에서 읽은 축 값이 conditions 표와 다름 ({msg}), 표 값을 사용"})
+    if (~hit).any():
+        for _, r in df[~hit].iterrows():
+            out.append({"deck": r["deck"], "sim_dir": r["sim_dir"], "kind": "not_in_conditions",
+                        "detail": "conditions 표에 없는 덱 → 덱 .param 값 사용"})
+    return out
 
 
 # ---------------------------------------------------------------------------

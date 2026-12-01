@@ -179,8 +179,15 @@ def test_placeholder():
             body = "\n".join(f"{i + 1} {0.1 + 0.001 * i:.6e} 125 1" for i in range(50))
             d.with_suffix(".mt0").write_text("$DATA1\n.TITLE 'x'\nindex snmr_diagonal temper alter#\n"
                                              + body + "\n")
+        # 덱 안에서 VTSLSKEW 를 다시 정의해 덱 .param 읽기가 틀리는 경우 (실제 사용자 덱에서 l 축이 0 으로
+        # 읽힌 문제). conditions_read.csv 가 있으면 그 값을 써서 축이 맞아야 한다.
+        for d in decks:
+            d.write_text(d.read_text() + "".join(f".param VTSLSKEW_{dv}{i}=0\n"
+                                                 for dv in ("PU", "PG", "PD") for i in (1, 2)))
         extract.main(["--config", str(cp)])
         ds = pd.read_csv(tmp / "work" / "01_extract" / "dataset_read.csv")
+        qi = pd.read_csv(tmp / "work" / "01_extract" / "qc_issues_read.csv")
+        assert "deck_axes_differ_from_conditions" in set(qi["kind"]), qi["kind"].unique()
         m = ds.merge(cond, left_on="deck", right_on=cond["deck_file"].str[:-3], suffixes=("", "_gen"))
         assert len(m) == 15
         for c in ["cn", "sk", "pu", "lpu", "l_com", "l_sk", "mpu", "m_com", "m_sk", "wl_ratio", "vop"]:
