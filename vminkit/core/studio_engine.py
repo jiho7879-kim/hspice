@@ -1,0 +1,660 @@
+"""4단계(활용) 계산부: 학습된 model.pkl → mu / sigma / z 곡선, Vmin, sweep, 2D map, 민감도, 일괄 예측.
+
+GUI(04_studio.py)와 분리해 두어서 화면 없이도 시험할 수 있다. 축·Vop·z 목표는 전부 모델의
+meta(02_train 이 저장)에서 가져오고 코드에 박지 않는다. 그래서 축 이름이나 개수가 다른 노드·모델도 그대로 연다.
+
+Vmin 규칙은 03_evaluate 와 같은 core.vmin.vmin_from_z (z 가 목표를 처음 넘는 Vop 를 선형 보간) 이고,
+Vop 격자만 학습 Vop(예: 0.4, 0.5, ... 0.8) 대신 그 사이를 촘촘히(기본 5 mV) 나눈 것을 쓴다.
+GP 는 Vop 도 입력축이라 학습 Vop 사이도 연속으로 예측한다.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from statistics import NormalDist
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .gp import MODEL_FILE, Surrogate
+from .vmin import vmin_from_z
+
+# 알려진 축의 화면 이름 (모르는 축은 이름 그대로 보여 준다, 범용). (이름, 단위, 그룹)
+AXIS_INFO: Dict[str, Tuple[str, str]] = {
+    "cn": ("NFET Vt shift", "mV"),
+    "pu": ("PFET Vt shift", "mV"),
+    "sk": ("PD,PG skew", "mV"),
+    "lpu": ("PFET Local variation", "x"),
+    "l_com": ("NFET Local variation", "x"),
+    "l_sk": ("PD,PG Local skew", "x"),
+    "mpu": ("PFET Mobility", "x"),
+    "m_com": ("NFET Mobility", "x"),
+    "m_sk": ("PD,PG Mobility skew", "x"),
+    "wl_ratio": ("WLUD  (VWL / VDD)", "x"),
+    "nbl": ("NBL  (write assist)", "%"),
+}
+# assist 축: 화면에서 따로 묶는다
+ASSIST_AXES = ("wl_ratio", "nbl")
+
+# 모델에 없는 가상 축. NBL(negative bitline, write assist) 은 학습 데이터에 없고 계산으로 반영한다:
+#   write 의 z = (mu + Vop × NBL%) / sigma      (read 에는 영향 없음)
+# WLUD 는 모델 입력축(wl_ratio)이라 read / write 둘 다에 학습된 대로 들어간다.
+VIRTUAL_AXES: Dict[str, Dict[str, Any]] = {
+    "nbl": {"range": (0.0, 20.0), "default": 0.0, "modes": ("write",)},
+}
+
+# 모드별 이름 (모르는 모드는 meta 의 metric 을 그대로 쓴다)
+MODE_LABEL = {"read": "Read", "write": "Write"}
+
+# Global corner (corners.json, CLI 추출 단계가 씀): TT 대비 Vtsat 차이(mV) 를 모델 축 단위로
+CORNER_NAMES = ("FFG", "SSG", "FSG", "SFG")
+
+
+# PG / PD 따로 입력: 덱은 PG = 공통 + skew, PD = 공통 - skew (core/doe.py deck_params) 로 만든다.
+# 모델은 (공통, skew) 축으로 학습돼 있으므로 공통 = (PG + PD)/2, skew = (PG - PD)/2 로 바꿔 넣으면 된다.
+#   (공통 축, skew 축, 화면 이름 뒷부분, 단위)
+PGPD_PAIRS: Tuple[Tuple[str, str, str, str], ...] = (
+    ("cn", "sk", "Vt shift", "mV"),
+    ("l_com", "l_sk", "Local variation", ""),
+    ("m_com", "m_sk", "Mobility", ""),
+)
+
+
+def to_pgpd(com: float, skew: float) -> Tuple[float, float]:
+    return com + skew, com - skew
+
+
+def from_pgpd(pg: float, pd: float) -> Tuple[float, float]:
+    return (pg + pd) / 2.0, (pg - pd) / 2.0
+
+
+def axis_label(name: str) -> str:
+    return AXIS_INFO.get(name, (name, ""))[0]
+
+
+def axis_unit(name: str) -> str:
+    return AXIS_INFO.get(name, ("", ""))[1]
+
+
+def axis_title(name: str) -> str:
+    """그림 축 제목: 'NFET Vt shift  cn (mV)'."""
+    u = axis_unit(name)
+    unit = " (mV)" if u == "mV" else (" (%)" if u == "%" else "")
+    lab = axis_label(name)
+    return f"{lab}  [{name}]{unit}" if lab != name else f"{name}{unit}"
+
+
+def load_corners(path: str | Path) -> Dict[str, Any]:
+    """corners.json (00c_corners.py 가 씀) → {"mode", "corners": {name: {axis: offset}}, "warnings", "path", ...}.
+    보통 work_dir/00c_corners/corners.json 하나 (25°C fixed corner, read·write 공통, "mode" 키 없음 → "*").
+    mode 별 파일("mode": "read" 등)도 받는다.
+    corners 값 = corner 의 Vtsat - TT Vtsat (mV, 모델 축 단위·부호: cn = NFET, pu = PFET, 양수 = 느림)."""
+    p = Path(path)
+    d = json.loads(p.read_text(encoding="utf-8"))
+    cs = d.get("corners", {})
+    if not isinstance(cs, dict) or not cs:
+        raise ValueError(f"{p}: 'corners' 가 비어 있습니다")
+    out = {k: {a: float(v) for a, v in c.items()} for k, c in cs.items()}
+    mode = d.get("mode") or "*"
+    ref = d.get("reference", "TT")
+    return {"mode": mode, "corners": out, "reference": ref, "path": str(p),
+            "temperature_C": d.get("temperature_C"), "warnings": list(d.get("warnings") or []),
+            "tt_abs": tt_absolute(d.get("vtsat_mV", {}).get(ref))}
+
+
+def tt_absolute(vt: Optional[Dict[str, float]]) -> Dict[str, float]:
+    """TT 의 Vtsat (mV) → 모델 축 원점의 절대값: cn ↔ NFET (PG, PD 평균), pu ↔ |PFET|.
+    (00c_corners: cn = (dPG + dPD)/2, pu = d|PU|.) 예전 키 nfet / pfet 도 받는다."""
+    out: Dict[str, float] = {}
+    if not isinstance(vt, dict):
+        return out
+    try:
+        if "pg" in vt and "pd" in vt:
+            out["cn"] = (float(vt["pg"]) + float(vt["pd"])) / 2.0
+        elif "nfet" in vt:
+            out["cn"] = float(vt["nfet"])
+        if "pu" in vt:
+            out["pu"] = abs(float(vt["pu"]))
+        elif "pfet" in vt:
+            out["pu"] = abs(float(vt["pfet"]))
+    except (TypeError, ValueError):
+        return {}
+    return out
+
+
+def find_corners(model_paths: Sequence[Path]) -> List[Path]:
+    """모델의 work_dir (…/<work>/02_train/<mode>/model.pkl 의 두 단계 위) 아래 corners.json 전부
+    (00c_corners 는 work_dir/00c_corners/<mode>/corners.json 에 mode 마다 하나씩 쓴다)."""
+    out: List[Path] = []
+    for mp in model_paths:
+        wd = Path(mp).parent.parent.parent
+        for h in sorted(glob.glob(str(wd / "**" / "corners.json"), recursive=True)):
+            if Path(h) not in out:
+                out.append(Path(h))
+    return out
+
+
+def corners_for(by_mode: Dict[str, Dict[str, Any]], mode: str) -> Optional[Dict[str, Dict[str, float]]]:
+    """이 mode 에 쓸 corner 오프셋. 같은 mode 파일 → mode 없는 파일('*') → 아무거나 하나."""
+    if not by_mode:
+        return None
+    c = by_mode.get(mode) or by_mode.get("*") or next(iter(by_mode.values()))
+    return c["corners"]
+
+
+def z_from_yield(array_mb: float, yield_: float, bits_per_mb: float = 1e6) -> float:
+    """core.config.z_target 과 같은 식 (Poisson): p = -ln(Y)/N, z = -Φ⁻¹(p)."""
+    p = -math.log(float(yield_)) / (float(array_mb) * bits_per_mb)
+    return -NormalDist().inv_cdf(p)
+
+
+# ---------------------------------------------------------------------------
+# 모델 찾기 / 불러오기
+# ---------------------------------------------------------------------------
+def discover_models(path: str | Path) -> List[Path]:
+    """설정 json, work 폴더, 02_train 폴더, model.pkl 무엇을 줘도 model.pkl 목록을 돌려준다."""
+    p = Path(path).expanduser()
+    if p.is_file() and p.suffix == ".pkl":
+        return [p.resolve()]
+    roots: List[Path] = []
+    if p.is_file() and p.suffix == ".json":
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+        wd = Path(cfg.get("work_dir", f"work/{cfg.get('node', '')}")).expanduser()
+        if wd.is_absolute():
+            roots.append(wd)
+        else:  # 02_train 은 실행한 위치 기준. 흔한 실행 위치 몇 곳을 본다.
+            here = Path(__file__).resolve().parent.parent
+            roots += [Path.cwd() / wd, p.parent / wd, here / wd, here.parent / wd]
+    elif p.is_dir():
+        roots.append(p)
+    found: List[Path] = []
+    for r in roots:
+        for pat in (f"02_train/*/{MODEL_FILE}", f"*/{MODEL_FILE}", MODEL_FILE, f"**/02_train/*/{MODEL_FILE}"):
+            for f in sorted(glob.glob(str(r / pat), recursive=True)):
+                fp = Path(f).resolve()
+                if fp not in found:
+                    found.append(fp)
+        if found:
+            break
+    return found
+
+
+@dataclass
+class ModelSlot:
+    """불러온 모델 하나 (read, write, read_all ...)."""
+    name: str
+    path: Path
+    surr: Surrogate
+    meta: Dict[str, Any]
+    axes: List[str] = field(default_factory=list)       # Vop 를 뺀 입력축 (모델 순서)
+    vops: List[float] = field(default_factory=list)
+    ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)
+
+    @property
+    def mode(self) -> str:
+        return str(self.meta.get("mode", self.name))
+
+    @property
+    def metric(self) -> str:
+        return str(self.meta.get("metric", ""))
+
+    @property
+    def title(self) -> str:
+        m = MODE_LABEL.get(self.mode, self.mode)
+        return f"{m} · {self.metric}" if self.metric else m
+
+    @property
+    def node(self) -> str:
+        return str(self.meta.get("node", ""))
+
+    @property
+    def temperature(self) -> Optional[float]:
+        t = self.meta.get("temperature_C")
+        return None if t is None else float(t)
+
+    def summary(self) -> str:
+        m = self.meta
+        t = f", {self.temperature:g}°C" if self.temperature is not None else ""
+        return (f"{self.title}{t} · train {m.get('n_train', '?')}행 · "
+                f"{m.get('created', '')}")
+
+
+CACHE_VERSION = 1
+
+
+def _cache_dir(path: Path) -> Path:
+    """모델 옆 studio_cache/ (쓸 수 없으면 ~/.cache/vminkit_studio/<해시>/)."""
+    d = path.parent / "studio_cache"
+    try:
+        d.mkdir(exist_ok=True)
+        probe = d / ".w"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return d
+    except OSError:
+        import hashlib
+        h = hashlib.sha1(str(path).encode("utf-8")).hexdigest()[:16]
+        d = Path.home() / ".cache" / "vminkit_studio" / h
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+
+def _load_surrogate(path: Path, cache: bool, log: Callable[[str], None]) -> Tuple[Surrogate, Dict[str, Any]]:
+    """Surrogate.load 와 같은 결과. 다만 최종 GP 의 Cholesky 인수(L)와 a = K⁻¹t 를 처음 열 때
+    studio_cache/ 에 저장해 두고, 다음부터는 다시 계산하지 않고 읽기만 한다
+    (8500행이면 출력당 0.58 GB 파일, 여는 데 1초 안팎).
+    model.pkl 이 바뀌면(크기·수정 시각) 캐시를 다시 만든다."""
+    import pickle
+
+    from . import gp as gpmod
+    with open(path, "rb") as f:
+        st = pickle.load(f)
+    if st.get("backend") != gpmod.BACKEND or st.get("bundle_version") != gpmod.BUNDLE_VERSION:
+        raise ValueError(f"{path}: 모델 형식이 다릅니다. 02_train.py 로 다시 학습하세요.")
+    s = Surrogate()
+    s.x_train, s.y_train, s.y_noise = st["x_train"], st["y_train"], st["y_noise"]
+    s.scaler.mean_, s.scaler.std_ = st["scaler_mean"], st["scaler_std"]
+    s.t_mean, s.t_std = np.asarray(st["t_mean"]), np.asarray(st["t_std"])
+    s.theta = [np.asarray(t) for t in st["theta"]]
+    n = len(s.x_train)
+    stat = path.stat()
+    key = {"v": CACHE_VERSION, "bundle": gpmod.BUNDLE_VERSION, "size": stat.st_size,
+           "mtime": int(stat.st_mtime), "n": n}
+    cdir = _cache_dir(path) if cache else None
+    ok = False
+    if cdir is not None and (cdir / "key.json").exists():
+        try:
+            ok = json.loads((cdir / "key.json").read_text()) == key
+        except Exception:
+            ok = False
+    for col, nm in ((0, "mu"), (1, "sigma")):
+        if ok:
+            try:
+                L = np.load(cdir / f"L_{nm}.npy")   # mmap 은 예측 때마다 복사가 생겨 오히려 느림
+                a = np.load(cdir / f"a_{nm}.npy")
+                c, ls, _w = s._parts(col)
+                g = gpmod._ExactGP.__new__(gpmod._ExactGP)
+                g.X, g.c, g.ls, g.L, g.a = s.scaler.transform(s.x_train), c, ls, L, a
+                s.models[col] = g
+                log(f"{path.parent.name}: {nm} 캐시에서 열기")
+                continue
+            except Exception:
+                ok = False
+        log(f"{path.parent.name}: {nm} GP 행렬 계산 중 ({n:,}행, 처음 한 번만)")
+        s.models[col] = s._final(col)
+        if cdir is not None:
+            try:
+                for arr, fn in ((s.models[col].L, f"L_{nm}.npy"), (s.models[col].a, f"a_{nm}.npy")):
+                    tmp = cdir / (fn + ".tmp")
+                    with open(tmp, "wb") as f:
+                        np.save(f, arr)
+                    tmp.replace(cdir / fn)
+            except OSError:
+                cdir = None
+    if cdir is not None and not ok:
+        (cdir / "key.json").write_text(json.dumps(key))
+    return s, st["meta"]
+
+
+def load_model(path: str | Path, cache: bool = True, log: Optional[Callable[[str], None]] = None) -> ModelSlot:
+    path = Path(path).expanduser().resolve()
+    surr, meta = _load_surrogate(path, cache, log or (lambda m: None))
+    cols = list(meta["axes"])
+    vc = int(meta.get("vop_col", len(cols) - 1))
+    axes = [c for i, c in enumerate(cols) if i != vc]
+    ranges = {c: (float(v[0]), float(v[1])) for c, v in meta.get("ranges", {}).items()}
+    vops = [float(v) for v in meta.get("vops", [])] or [ranges["vop"][0], ranges["vop"][1]]
+    return ModelSlot(name=path.parent.name, path=path, surr=surr, meta=meta, axes=axes,
+                     vops=sorted(vops), ranges=ranges)
+
+
+# ---------------------------------------------------------------------------
+# 예측
+# ---------------------------------------------------------------------------
+@dataclass
+class VminResult:
+    vmin: np.ndarray          # (N,) V. censored 면 vop 하한 - 0.05, fail 이면 NaN
+    censored: np.ndarray      # (N,) bool: 가장 낮은 Vop 에서 이미 목표 z 를 넘음
+    lo: Optional[np.ndarray] = None   # 모델 불확도 ±1σ 로 본 Vmin 하한/상한
+    hi: Optional[np.ndarray] = None
+
+
+def status_text(v: float, cens: bool, vlo: float, vhi: float) -> str:
+    if cens:
+        return f"≤ {vlo:.2f} V"
+    if not np.isfinite(v):
+        return f"> {vhi:.2f} V"
+    return f"{v:.3f} V"
+
+
+class Engine:
+    """불러온 모델들과 Vop 격자를 들고 예측한다. 스레드 하나에서만 GP 를 부른다고 가정하지 않는다
+    (predict 는 읽기만 하므로 동시에 불러도 된다)."""
+
+    def __init__(self, vop_step: float = 0.005) -> None:
+        self.slots: Dict[str, ModelSlot] = {}
+        self.vop_step = vop_step
+
+    # -- 모델 ------------------------------------------------------------------
+    def add(self, slot: ModelSlot) -> None:
+        self.slots[slot.name] = slot
+
+    def remove(self, name: str) -> None:
+        self.slots.pop(name, None)
+
+    def axes(self) -> List[str]:
+        """불러온 모델들의 입력축 합집합 (첫 모델 순서 우선) + 쓸 수 있는 가상 축 (NBL)."""
+        out: List[str] = []
+        for s in self.slots.values():
+            for a in s.axes:
+                if a not in out:
+                    out.append(a)
+        for a, v in VIRTUAL_AXES.items():
+            if any(s.mode in v["modes"] for s in self.slots.values()):
+                out.append(a)
+        return out
+
+    @staticmethod
+    def applies(slot: ModelSlot, axis: str) -> bool:
+        """이 축이 이 모델의 Vmin 에 영향을 주는가."""
+        if axis in VIRTUAL_AXES:
+            return slot.mode in VIRTUAL_AXES[axis]["modes"]
+        return axis in slot.axes
+
+    def axis_range(self, axis: str) -> Tuple[float, float]:
+        """학습 데이터 범위. 모델끼리 다르면 넓은 쪽 (각 모델의 외삽 여부는 따로 표시)."""
+        if axis in VIRTUAL_AXES:
+            return VIRTUAL_AXES[axis]["range"]
+        lo, hi = math.inf, -math.inf
+        for s in self.slots.values():
+            if axis in s.ranges:
+                lo, hi = min(lo, s.ranges[axis][0]), max(hi, s.ranges[axis][1])
+        if not math.isfinite(lo):
+            return (0.0, 1.0)
+        return (lo, hi)
+
+    def default_value(self, axis: str) -> float:
+        """기준값: 범위 안에 0 이 있으면 0 (이동량 축), 아니면 1 (배율 축), 둘 다 없으면 가운데."""
+        if axis in VIRTUAL_AXES:
+            return VIRTUAL_AXES[axis]["default"]
+        lo, hi = self.axis_range(axis)
+        for v in (0.0, 1.0):
+            if lo - 1e-12 <= v <= hi + 1e-12:
+                return v
+        return (lo + hi) / 2
+
+    def vop_bounds(self) -> Tuple[float, float]:
+        vs = [v for s in self.slots.values() for v in s.vops]
+        return (min(vs), max(vs)) if vs else (0.4, 0.8)
+
+    def vop_grid(self, step: Optional[float] = None) -> np.ndarray:
+        lo, hi = self.vop_bounds()
+        st = step or self.vop_step
+        n = max(2, int(round((hi - lo) / st)) + 1)
+        return np.linspace(lo, hi, n)
+
+    def default_z(self) -> Optional[float]:
+        for s in self.slots.values():
+            if s.meta.get("z_target") is not None:
+                return float(s.meta["z_target"])
+        return None
+
+    def default_yield(self) -> Optional[Dict[str, Any]]:
+        for s in self.slots.values():
+            yt = s.meta.get("yield_target")
+            if isinstance(yt, dict):
+                return yt
+        return None
+
+    def out_of_range(self, slot: ModelSlot, cond: Dict[str, float]) -> List[str]:
+        bad = []
+        for a in slot.axes:
+            if a in slot.ranges and a in cond:
+                lo, hi = slot.ranges[a]
+                tol = 1e-9 * max(1.0, abs(hi - lo))
+                if cond[a] < lo - tol or cond[a] > hi + tol:
+                    bad.append(a)
+        return bad
+
+    # -- 내부 -------------------------------------------------------------------
+    @staticmethod
+    def _matrix(slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], vops: np.ndarray) -> np.ndarray:
+        """conds (N, len(cond_axes)) x vops → 모델 입력 (N*nv, d+1). 모델 축 순서로 맞춘다."""
+        cols = list(slot.meta["axes"])
+        vc = int(slot.meta.get("vop_col", len(cols) - 1))
+        idx = {a: i for i, a in enumerate(cond_axes)}
+        n, nv = len(conds), len(vops)
+        X = np.empty((n * nv, len(cols)))
+        for j, c in enumerate(cols):
+            if j == vc:
+                X[:, j] = np.tile(vops, n)
+            elif c in idx:
+                X[:, j] = np.repeat(conds[:, idx[c]], nv)
+            else:  # 이 모델에만 있는 축이 조건에 없으면 기준값
+                lo, hi = slot.ranges.get(c, (0.0, 1.0))
+                X[:, j] = 0.0 if lo <= 0 <= hi else (1.0 if lo <= 1 <= hi else (lo + hi) / 2)
+        return X
+
+    def _predict(self, slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], vops: np.ndarray,
+                 with_std: bool) -> Tuple[np.ndarray, ...]:
+        """→ mu, mu_sd, sigma, sigma_sd (N, nv), V. mu 에는 가상 축(NBL) assist 가 더해져 있다."""
+        X = self._matrix(slot, conds, cond_axes, vops)
+        mu, mu_sd, sg, sg_sd = slot.surr.predict(X, with_std=with_std)
+        n, nv = len(conds), len(vops)
+        mu, mu_sd, sg, sg_sd = (a.reshape(n, nv) for a in (mu, mu_sd, sg, sg_sd))
+        if "nbl" in cond_axes and self.applies(slot, "nbl"):
+            # NBL: write margin 에 Vop × NBL% 가 더해진다 → z = (mu + Vop·NBL) / sigma
+            nbl = np.asarray(conds, float)[:, list(cond_axes).index("nbl")] / 100.0
+            mu = mu + nbl[:, None] * np.asarray(vops, float)[None, :]
+        return mu, mu_sd, sg, sg_sd
+
+    # -- 공개 API ----------------------------------------------------------------
+    def curves(self, slot: ModelSlot, cond: Dict[str, float], z_target: float,
+               vops: Optional[np.ndarray] = None) -> Dict[str, Any]:
+        """한 조건의 Vop 곡선 (mV 단위) + Vmin (불확도 범위 포함)."""
+        vops = self.vop_grid() if vops is None else np.asarray(vops, float)
+        ax = list(cond.keys())
+        c = np.array([[cond[a] for a in ax]], float)
+        # 평균은 촘촘한 격자, 불확도(std)는 성긴 격자(최대 9점)에서 구해 보간한다.
+        # std 는 학습 행 수² 의 삼각 풀이라 8500행에서 81점이면 0.3 s 가 넘어 슬라이더가 끊긴다.
+        mu, _, sg, _ = (a[0] for a in self._predict(slot, c, ax, vops, False))
+        coarse = np.linspace(vops[0], vops[-1], min(len(vops), 9))
+        _, msd_c, _, ssd_c = (a[0] for a in self._predict(slot, c, ax, coarse, True))
+        mu_sd, sg_sd = np.interp(vops, coarse, msd_c), np.interp(vops, coarse, ssd_c)
+        z = mu / sg
+        # 불확도: mu 가 1σ 낮고 sigma 가 1σ 큰 쪽(비관) / 반대(낙관)
+        z_pes = (mu - mu_sd) / (sg + sg_sd)
+        z_opt = (mu + mu_sd) / np.maximum(sg - sg_sd, 1e-12)
+        v, cen = vmin_from_z(z[None], z_target, vops)
+        vp, _ = vmin_from_z(z_pes[None], z_target, vops)
+        vo, _ = vmin_from_z(z_opt[None], z_target, vops)
+        return {"vop": vops, "mu": mu * 1e3, "mu_sd": mu_sd * 1e3, "sigma": sg * 1e3, "sigma_sd": sg_sd * 1e3,
+                "z": z, "z_pes": z_pes, "z_opt": z_opt,
+                "vmin": float(v[0]), "censored": bool(cen[0]), "vmin_hi": float(vp[0]), "vmin_lo": float(vo[0])}
+
+    def vmin_batch(self, slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], z_target: float,
+                   vops: Optional[np.ndarray] = None, chunk: int = 400,
+                   progress: Optional[Callable[[float], None]] = None) -> VminResult:
+        """여러 조건의 Vmin (불확도 없이, 빠름)."""
+        vops = self.vop_grid(0.01) if vops is None else np.asarray(vops, float)
+        conds = np.atleast_2d(np.asarray(conds, float))
+        n = len(conds)
+        vm = np.full(n, np.nan)
+        cen = np.zeros(n, bool)
+        for s in range(0, n, chunk):
+            e = min(n, s + chunk)
+            mu, _, sg, _ = self._predict(slot, conds[s:e], cond_axes, vops, False)
+            vm[s:e], cen[s:e] = vmin_from_z(mu / sg, z_target, vops)
+            if progress:
+                progress(e / n)
+        return VminResult(vm, cen)
+
+    def worst_batch(self, slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], z_target: float,
+                    by_mode: Dict[str, Dict[str, Any]], improve_pct: float, vops: Optional[np.ndarray] = None,
+                    progress: Optional[Callable[[float], None]] = None) -> Tuple[VminResult, np.ndarray]:
+        """각 조건을 TT 로 보고 TT + 이 mode 의 Global corner 점 중 가장 높은 Vmin (하나라도 fail 이면 fail).
+        → (VminResult, 결정한 corner 이름 배열)."""
+        ax = list(cond_axes)
+        cs = corners_for(by_mode, slot.mode) or {}
+        k = max(0.0, 1.0 - improve_pct / 100.0)
+        offs = [("TT", {})] + list(cs.items())
+        vb = self.vop_bounds()
+        Vs, Cs = [], []
+        for i, (_n, off) in enumerate(offs):
+            c2 = np.array(conds, float, copy=True)
+            for a, v in off.items():
+                if a in ax:
+                    c2[:, ax.index(a)] += k * v
+            r = self.vmin_batch(slot, c2, ax, z_target, vops=vops,
+                                progress=(lambda f, i=i: progress((i + f) / len(offs))) if progress else None)
+            Vs.append(_effective(r, vb))
+            Cs.append(r.censored)
+        V = np.vstack(Vs)
+        fail = np.isnan(V).any(axis=0)
+        idx = np.argmax(np.where(np.isnan(V), np.inf, V), axis=0)
+        vm = V[idx, np.arange(V.shape[1])]
+        vm[fail] = np.nan
+        cen = np.all(np.vstack(Cs), axis=0)
+        return VminResult(vm, cen), np.array([offs[j][0] for j in idx])
+
+    def sweep(self, cond: Dict[str, float], axis: str, values: np.ndarray, z_target: float,
+              progress: Optional[Callable[[float], None]] = None,
+              by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0) -> Dict[str, VminResult]:
+        """한 축 sweep. by_mode 를 주면 각 점에서 worst corner 기준 Vmin."""
+        ax = list(cond.keys())
+        base = np.array([cond[a] for a in ax], float)
+        conds = np.tile(base, (len(values), 1))
+        conds[:, ax.index(axis)] = values
+        out = {}
+        names = list(self.slots)
+        for i, nm in enumerate(names):
+            pr = (lambda f, i=i: progress((i + f) / len(names))) if progress else None
+            if by_mode:
+                out[nm] = self.worst_batch(self.slots[nm], conds, ax, z_target, by_mode, improve_pct, progress=pr)[0]
+            else:
+                out[nm] = self.vmin_batch(self.slots[nm], conds, ax, z_target, progress=pr)
+        return out
+
+    def plane(self, cond: Dict[str, float], xa: str, xs: np.ndarray, ya: str, ys: np.ndarray, z_target: float,
+              progress: Optional[Callable[[float], None]] = None,
+              by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0) -> Dict[str, VminResult]:
+        """두 축 평면. by_mode 를 주면 각 격자점을 TT 로 보고 worst corner 기준 Vmin (보간 없이 직접 계산)."""
+        ax = list(cond.keys())
+        base = np.array([cond[a] for a in ax], float)
+        XX, YY = np.meshgrid(xs, ys)
+        conds = np.tile(base, (XX.size, 1))
+        conds[:, ax.index(xa)] = XX.ravel()
+        conds[:, ax.index(ya)] = YY.ravel()
+        out = {}
+        names = list(self.slots)
+        for i, nm in enumerate(names):
+            pr = (lambda f, i=i: progress((i + f) / len(names))) if progress else None
+            if by_mode:
+                out[nm] = self.worst_batch(self.slots[nm], conds, ax, z_target, by_mode, improve_pct, progress=pr)[0]
+            else:
+                out[nm] = self.vmin_batch(self.slots[nm], conds, ax, z_target, progress=pr)
+        return out
+
+    def sensitivity(self, cond: Dict[str, float], z_target: float) -> Dict[str, Dict[str, Tuple[float, float, float]]]:
+        """축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin: {model: {axis: (base, at_lo, at_hi)}}."""
+        ax = list(cond.keys())
+        base = np.array([cond[a] for a in ax], float)
+        rows = [base]
+        keys: List[Tuple[str, int]] = []
+        for a in ax:
+            lo, hi = self.axis_range(a)
+            for side, v in ((0, lo), (1, hi)):
+                r = base.copy()
+                r[ax.index(a)] = v
+                rows.append(r)
+                keys.append((a, side))
+        conds = np.array(rows)
+        out: Dict[str, Dict[str, Tuple[float, float, float]]] = {}
+        for nm, s in self.slots.items():
+            res = self.vmin_batch(s, conds, ax, z_target, vops=self.vop_grid())
+            v = _effective(res, self.vop_bounds())
+            d: Dict[str, List[float]] = {}
+            for (a, side), val in zip(keys, v[1:]):
+                d.setdefault(a, [float(v[0]), math.nan, math.nan])[1 + side] = float(val)
+            out[nm] = {a: (t[0], t[1], t[2]) for a, t in d.items() if self.applies(s, a)}
+        return out
+
+    # -- Global corner --------------------------------------------------------------
+    @staticmethod
+    def corner_points(cond: Dict[str, float], corners: Dict[str, Dict[str, float]],
+                      improve_pct: float) -> List[Tuple[str, Dict[str, float]]]:
+        """현재 조건(TT) + corner 오프셋 × (1 - 개선%). corners 의 축 중 조건에 없는 축은 무시."""
+        k = max(0.0, 1.0 - improve_pct / 100.0)
+        pts = [("TT", dict(cond))]
+        for name, off in corners.items():
+            c = dict(cond)
+            for a, v in off.items():
+                if a in c:
+                    c[a] = c[a] + k * v
+            pts.append((name, c))
+        return pts
+
+    def corner_vmin(self, cond: Dict[str, float], by_mode: Dict[str, Dict[str, Any]], improve_pct: float,
+                    z_target: float) -> Dict[str, Any]:
+        """mode 마다 그 mode 의 corner 파일(온도가 달라 Vtsat 도 다름)로 TT + corner 점의 Vmin.
+        → {"names": [TT, FFG, ...], "vmin": {model: array(len(names))}, "chip": array, "worst": name}."""
+        names: List[str] = ["TT"]
+        per: Dict[str, Dict[str, float]] = {}
+        vb = self.vop_bounds()
+        ax = list(cond.keys())
+        for nm, s in self.slots.items():
+            cs = corners_for(by_mode, s.mode) or {}
+            pts = self.corner_points(cond, cs, improve_pct)
+            conds = np.array([[c[a] for a in ax] for _, c in pts])
+            v = _effective(self.vmin_batch(s, conds, ax, z_target, vops=self.vop_grid()), vb)
+            per[nm] = {p[0]: float(x) for p, x in zip(pts, v)}
+            names += [p[0] for p in pts if p[0] not in names]
+        vmin = {nm: np.array([d.get(c, np.nan) for c in names]) for nm, d in per.items()}
+        V = np.vstack(list(vmin.values()))
+        P = np.vstack([[c in d for c in names] for d in per.values()])   # 그 mode 파일에 있는 corner 만
+        fail = (np.isnan(V) & P).any(axis=0)
+        chip = np.where(P, np.where(np.isnan(V), np.inf, V), -np.inf).max(axis=0)
+        chip[fail | ~np.isfinite(chip)] = np.nan
+        cc = np.where(np.isnan(chip), np.inf, chip)
+        return {"names": names, "vmin": vmin, "chip": chip, "worst": names[int(np.argmax(cc))]}
+
+
+def _effective(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
+    """그림용 Vmin: censored 는 Vop 하한, fail 은 NaN 그대로."""
+    v = res.vmin.copy()
+    v[res.censored] = vb[0]
+    return v
+
+
+def effective_vmin(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
+    return _effective(res, vb)
+
+
+def chip_vmin(results: Dict[str, VminResult], vb: Tuple[float, float]) -> Tuple[np.ndarray, np.ndarray]:
+    """모델들 중 가장 높은 Vmin (칩이 동작하려면 모두 만족해야 하므로) → (vmin, 결정한 모델 index).
+    하나라도 fail(NaN)이면 fail."""
+    names = list(results)
+    V = np.vstack([_effective(results[n], vb) for n in names])
+    fail = np.isnan(V).any(axis=0)
+    Vf = np.where(np.isnan(V), np.inf, V)
+    idx = np.argmax(Vf, axis=0)
+    out = Vf[idx, np.arange(V.shape[1])]
+    out[fail] = np.nan
+    return out, idx
+
+
+def crossings(xs: np.ndarray, ys: np.ndarray, target: float) -> List[float]:
+    """ys(xs) 가 target 을 지나는 x (선형 보간). NaN 구간은 건너뜀."""
+    out = []
+    for i in range(len(xs) - 1):
+        a, b = ys[i] - target, ys[i + 1] - target
+        if not (np.isfinite(a) and np.isfinite(b)):
+            continue
+        if a == 0:
+            out.append(float(xs[i]))
+        elif a * b < 0:
+            out.append(float(xs[i] + (xs[i + 1] - xs[i]) * a / (a - b)))
+    return out

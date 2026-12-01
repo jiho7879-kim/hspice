@@ -1,0 +1,9 @@
+# Python 3.8용 고정 버전 (3.8을 지원하는 마지막 버전들)
+# 01_extract 는 numpy/pandas/matplotlib 만 쓴다.
+numpy==1.24.4
+pandas==2.0.3
+matplotlib==3.7.5
+scipy==1.10.1
+openpyxl==3.1.5
+# 02_train / 03_evaluate 의 GP 도 numpy + scipy 만 쓴다 (torch, scikit-learn 불필요)
+# 04_studio (GUI) 만: pip install "PySide6==6.6.3.1"  (3.8 지원 마지막, glibc 2.28+)
