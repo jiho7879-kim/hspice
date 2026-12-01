@@ -99,8 +99,30 @@ def load_corners(path: str | Path) -> Dict[str, Any]:
         raise ValueError(f"{p}: 'corners' 가 비어 있습니다")
     out = {k: {a: float(v) for a, v in c.items()} for k, c in cs.items()}
     mode = d.get("mode") or "*"
-    return {"mode": mode, "corners": out, "reference": d.get("reference", "TT"), "path": str(p),
-            "temperature_C": d.get("temperature_C"), "warnings": list(d.get("warnings") or [])}
+    ref = d.get("reference", "TT")
+    return {"mode": mode, "corners": out, "reference": ref, "path": str(p),
+            "temperature_C": d.get("temperature_C"), "warnings": list(d.get("warnings") or []),
+            "tt_abs": tt_absolute(d.get("vtsat_mV", {}).get(ref))}
+
+
+def tt_absolute(vt: Optional[Dict[str, float]]) -> Dict[str, float]:
+    """TT 의 Vtsat (mV) → 모델 축 원점의 절대값: cn ↔ NFET (PG, PD 평균), pu ↔ |PFET|.
+    (00c_corners: cn = (dPG + dPD)/2, pu = d|PU|.) 예전 키 nfet / pfet 도 받는다."""
+    out: Dict[str, float] = {}
+    if not isinstance(vt, dict):
+        return out
+    try:
+        if "pg" in vt and "pd" in vt:
+            out["cn"] = (float(vt["pg"]) + float(vt["pd"])) / 2.0
+        elif "nfet" in vt:
+            out["cn"] = float(vt["nfet"])
+        if "pu" in vt:
+            out["pu"] = abs(float(vt["pu"]))
+        elif "pfet" in vt:
+            out["pu"] = abs(float(vt["pfet"]))
+    except (TypeError, ValueError):
+        return {}
+    return out
 
 
 def find_corners(model_paths: Sequence[Path]) -> List[Path]:

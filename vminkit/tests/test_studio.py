@@ -174,6 +174,7 @@ def main() -> None:
         assert cf == [cdir / "corners.json"], cf
         d = load_corners(cf[0])
         assert d["mode"] == "*" and d["warnings"] == ["test"]
+        assert d["tt_abs"] == {"cn": 305.0, "pu": 320.0}, d["tt_abs"]     # NFET = (PG+PD)/2, PFET = |PU|
         by_mode = {d["mode"]: d}
         assert corners_for(by_mode, "read") is d["corners"] is corners_for(by_mode, "write")
         # sk 오프셋도 (1 - 개선%) 를 곱해 같이 더한다 (00c: cn = (dPG+dPD)/2, sk = (dPG-dPD)/2)
@@ -268,8 +269,14 @@ def gui_smoke(found) -> None:
         app.processEvents()
     win.tabs.setCurrentIndex(2)
     assert wait(lambda: not win.busy)
+    win.mp_x.setCurrentText("cn")
+    win.mp_y.setCurrentText("pu")
+    assert win.mp_rng["x"][1].text() == "-100" and win.mp_rng["y"][2].text() == "100"   # 외삽이어도 ±100 mV
     win.run_map()
     assert wait(lambda: not win.busy and "map" in win.last)
+    assert win.last["map"][1][0] == -100 and win.mp_abs.isEnabled()
+    xl = win.cv_map.fig.axes[0].get_xlim()
+    assert abs(xl[0] - (305 - 100)) < 1e-6 and abs(xl[1] - 405) < 1e-6, xl   # 절대 Vt 축
     assert win.last["map_corner"][0] != "TT"
     win.tabs.setCurrentIndex(1)
     assert wait(lambda: not win.busy and win.last.get("sweep_basis", "TT") != "TT")

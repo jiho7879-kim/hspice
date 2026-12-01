@@ -165,6 +165,9 @@ python vminkit/04_studio.py                                             # 화면
   - 1축 sweep: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.
     Worst 기준이면 각 격자점을 TT 로 보고 corner 점을 직접 계산한다 (계산량 × 5).
+    X / Y 범위를 직접 넣을 수 있다 (NFET / PFET Vt shift 축 기본 ±100 mV, 학습 범위 밖은 흐리게 + 점선 = 외삽).
+    corners.json 에 TT Vtsat(vtsat_mV) 이 있으면 cn / pu 축을 절대값으로 그린다
+    (NFET = (PG+PD)/2 + cn, PFET = |PU| + pu, [Vt 절대값으로 표시] 로 끔).
   - 민감도: 축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin 변화 (tornado).
   - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
 - Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.

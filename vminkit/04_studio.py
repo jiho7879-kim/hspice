@@ -834,6 +834,7 @@ if _QT:
                 self.corner_label.setToolTip("")
             self.e_improve.setEnabled(bool(self.corner_sets))
             self._sync_basis()
+            self._update_abs_box()
 
         def _on_improve(self) -> None:
             try:
@@ -1514,13 +1515,41 @@ if _QT:
             self._field(row, "격자", self.mp_n, 64)
             self._field(row, "목표 Vmin (V)", self.mp_target, 66)
             self._field(row, "보기", self.mp_view, 160)
-            self._basis_toggle(row)
             row.addWidget(_btn("계산", self.run_map, "accent"))
             row.addStretch(1)
             row.addWidget(_btn("CSV", self.save_map, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_map.fig, "map"), "small"))
+            # 둘째 줄: 그릴 범위 (학습 범위 밖도 가능 = 외삽), 절대 Vt 표시
+            row2 = QW.QHBoxLayout()
+            row2.setSpacing(6)
+            card.layout().addLayout(row2)
+            self.mp_rng = {}
+            for key, cb in (("x", self.mp_x), ("y", self.mp_y)):
+                lo_e, hi_e = QW.QLineEdit(), QW.QLineEdit()
+                for e in (lo_e, hi_e):
+                    e.setAlignment(Qt.AlignmentFlag.AlignRight)
+                    e.setFixedWidth(64)
+                    e.returnPressed.connect(self.run_map)
+                    e.textEdited.connect(lambda *_: self._mark_map_stale())
+                row2.addWidget(_lab(f"{key.upper()} 범위"))
+                row2.addWidget(lo_e)
+                row2.addWidget(_lab("~", "muted"))
+                row2.addWidget(hi_e)
+                row2.addSpacing(12)
+                self.mp_rng[key] = (cb, lo_e, hi_e)
+            row2.addWidget(_lab("(TT 대비 shift, 학습 범위 밖 = 외삽)", "subtle"))
+            row2.addSpacing(12)
+            self.mp_abs = QW.QCheckBox("Vt 절대값으로 표시")
+            self.mp_abs.setToolTip("corners.json 의 TT Vtsat 을 더해 NFET / PFET Vt 축을 절대값(mV)으로 그립니다")
+            self.mp_abs.setChecked(True)
+            self.mp_abs.toggled.connect(lambda *_: self._redraw_map())
+            row2.addWidget(self.mp_abs)
+            row2.addSpacing(12)
+            self._basis_toggle(row2)
+            row2.addStretch(1)
             for cb in (self.mp_x, self.mp_y):
-                cb.currentIndexChanged.connect(lambda *_: self._mark_map_stale())
+                cb.currentIndexChanged.connect(lambda *_: (self._map_range_defaults(), self._mark_map_stale()))
+            self._map_range_defaults()
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
             self.mp_result = _lab("축 두 개를 고르고 [계산] 을 누르세요. 나머지 축은 왼쪽 값으로 고정됩니다.", wrap=True)
@@ -1528,6 +1557,37 @@ if _QT:
             self.cv_map = Canvas((10, 5))
             cl.addWidget(self.cv_map, 1)
             lay.addWidget(card, 1)
+
+        MAP_WIDE = {"cn": (-100.0, 100.0), "pu": (-100.0, 100.0)}   # Vt shift 축은 외삽이어도 ±100 mV 까지
+
+        def _map_range_defaults(self) -> None:
+            for key, (cb, lo_e, hi_e) in self.mp_rng.items():
+                a = cb.currentText()
+                lo, hi = self.engine.axis_range(a)
+                if a in self.MAP_WIDE:
+                    lo, hi = min(lo, self.MAP_WIDE[a][0]), max(hi, self.MAP_WIDE[a][1])
+                nd = _decimals(lo, hi)
+                lo_e.setText(_fmt(lo, nd))
+                hi_e.setText(_fmt(hi, nd))
+            self._update_abs_box()
+
+        def _tt_abs(self) -> Dict[str, float]:
+            for d in self.corner_sets.values():
+                if d.get("tt_abs"):
+                    return d["tt_abs"]
+            return {}
+
+        def _update_abs_box(self) -> None:
+            if not hasattr(self, "mp_abs"):
+                return
+            try:
+                ref = self._tt_abs()
+                ok = any(cb.currentText() in ref for cb, _l, _h in self.mp_rng.values())
+                self.mp_abs.setEnabled(ok)
+                self.mp_abs.setToolTip("corners.json 의 TT Vtsat 을 더해 NFET / PFET Vt 축을 절대값(mV)으로 그립니다"
+                                       if ok else "corners.json 의 TT Vtsat (vtsat_mV) 이 있고 X/Y 가 cn·pu 일 때 쓸 수 있습니다")
+            except RuntimeError:
+                pass
 
         def _mark_map_stale(self) -> None:
             self.dirty["map"] = True
@@ -1542,8 +1602,16 @@ if _QT:
                 self.set_status("X 와 Y 를 다른 축으로 고르세요", "bad")
                 return
             n = int(self.mp_n.currentText())
-            xs = np.linspace(*self.engine.axis_range(xa), n)
-            ys = np.linspace(*self.engine.axis_range(ya), n)
+            try:
+                xr = (float(self.mp_rng["x"][1].text()), float(self.mp_rng["x"][2].text()))
+                yr = (float(self.mp_rng["y"][1].text()), float(self.mp_rng["y"][2].text()))
+                if xr[1] <= xr[0] or yr[1] <= yr[0]:
+                    raise ValueError
+            except ValueError:
+                self.set_status("Contour 범위를 확인하세요 (from < to)", "bad")
+                return
+            xs = np.linspace(*xr, n)
+            ys = np.linspace(*yr, n)
             cond, z_t = self.cond(), self.z_target()
             bm, imp, basis = self._by_mode(), self.improve, self._basis_text()
             sets = dict(self.corner_sets)
@@ -1590,11 +1658,14 @@ if _QT:
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
             if basis != "TT":
                 title = title + "  [worst of TT + Global corners]"
+            # 절대 Vt: corners.json 의 TT Vtsat 을 더해 그린다 (계산은 shift 그대로)
+            ref = self._tt_abs() if (self.mp_abs.isEnabled() and self.mp_abs.isChecked()) else {}
+            ox, oy = ref.get(xa, 0.0), ref.get(ya, 0.0)
             fig = self.cv_map.fig
             fig.clear()
             ax = fig.subplots(1, 1)
-            XX, YY = np.meshgrid(xs, ys)
-            ax.add_patch(Rectangle((xs[0], ys[0]), xs[-1] - xs[0], ys[-1] - ys[0], hatch="////", fill=False,
+            XX, YY = np.meshgrid(xs + ox, ys + oy)
+            ax.add_patch(Rectangle((xs[0] + ox, ys[0] + oy), xs[-1] - xs[0], ys[-1] - ys[0], hatch="////", fill=False,
                                    ec="#C9CFDA", lw=0, zorder=0))
             Vm = np.ma.masked_invalid(V)
             if Vm.count():
@@ -1619,22 +1690,41 @@ if _QT:
                     self.mp_result.setText(
                         f"<b>목표 {tgt:.3f} V 를 만족하는 면적: {frac:.0%}</b> (격자 {len(xs)}×{len(ys)}).   "
                         f"[{basis}]   빗금 = Vop {vb[1]:g} V 까지 목표 z 를 못 넘는 영역.   ★ = 현재 조건 (TT).")
+            # 학습 범위 밖 (외삽) 은 흐리게 + 점선 사각형
+            (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
+            if xs[0] < txl - 1e-9 or xs[-1] > txh + 1e-9 or ys[0] < tyl - 1e-9 or ys[-1] > tyh + 1e-9:
+                X0, X1, Y0, Y1 = xs[0] + ox, xs[-1] + ox, ys[0] + oy, ys[-1] + oy
+                a0, a1 = max(txl + ox, X0), min(txh + ox, X1)
+                b0, b1 = max(tyl + oy, Y0), min(tyh + oy, Y1)
+                for (rx, ry, rw, rh) in ((X0, Y0, a0 - X0, Y1 - Y0), (a1, Y0, X1 - a1, Y1 - Y0),
+                                         (a0, Y0, a1 - a0, b0 - Y0), (a0, b1, a1 - a0, Y1 - b1)):
+                    if rw > 0 and rh > 0:
+                        ax.add_patch(Rectangle((rx, ry), rw, rh, fc="white", alpha=0.45, ec="none", zorder=3))
+                ax.add_patch(Rectangle((a0, b0), a1 - a0, b1 - b0, fill=False, ec=C["muted"], lw=1.2,
+                                       ls=(0, (2, 2)), zorder=3))
+                handles.append(Line2D([], [], color=C["muted"], lw=1.2, ls=(0, (2, 2)),
+                                      label="학습 범위 (밖 = 외삽, 흐리게)"))
             if cr is not None:
-                handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp)
-            ax.plot([cond[xa]], [cond[ya]], marker="*", ms=15, color="white", mec=C["text"], mew=1.2, zorder=5)
+                handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp, ox, oy)
+            ax.plot([cond[xa] + ox], [cond[ya] + oy], marker="*", ms=15, color="white", mec=C["text"], mew=1.2, zorder=5)
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0,
                                   label="현재 조건 (TT)" if cr is not None else "현재 조건"))
             ax.legend(handles=handles, loc="upper right", frameon=True, facecolor="white", framealpha=0.85,
                       edgecolor=C["border"])
-            ax.set_xlabel(axis_title(xa))
-            ax.set_ylabel(axis_title(ya))
+            def lab(a, o):
+                if a not in ref:
+                    return axis_title(a)
+                return (f"{'NFET' if a == 'cn' else 'PFET'} |Vtsat|  (mV)   [TT {o:.1f} + {a}]" if a == "pu"
+                        else f"NFET Vtsat  (mV)   [TT {o:.1f} + {a}]")
+            ax.set_xlabel(lab(xa, ox))
+            ax.set_ylabel(lab(ya, oy))
             ax.set_title(f"{title}   (others fixed, target z = {z_t:.2f})", loc="left")
-            ax.set_xlim(xs[0], xs[-1])
-            ax.set_ylim(ys[0], ys[-1])
+            ax.set_xlim(xs[0] + ox, xs[-1] + ox)
+            ax.set_ylim(ys[0] + oy, ys[-1] + oy)
             ax.grid(False)
             self.cv_map.draw()
 
-        def _corner_boxes(self, ax, key, xa, ya, cond, cr, sets, imp) -> list:
+        def _corner_boxes(self, ax, key, xa, ya, cond, cr, sets, imp, ox=0.0, oy=0.0) -> list:
             """corner box: ★(TT) 주위 FFG-FSG-SSG-SFG 사각형. corner 파일마다 하나 (mode 별 파일이면 mode 색).
             점 옆 숫자 = 그 corner 점의 Vmin (보기 = chip 이면 그 파일을 쓰는 모드들의 max)."""
             import numpy as np
@@ -1659,8 +1749,8 @@ if _QT:
                     continue
                 order = [c for c in ("FFG", "FSG", "SSG", "SFG") if c in offs] + \
                         [c for c in offs if c not in ("FFG", "FSG", "SSG", "SFG")]
-                px = [cond[xa] + k * offs[c].get(xa, 0.0) for c in order]
-                py = [cond[ya] + k * offs[c].get(ya, 0.0) for c in order]
+                px = [cond[xa] + ox + k * offs[c].get(xa, 0.0) for c in order]
+                py = [cond[ya] + oy + k * offs[c].get(ya, 0.0) for c in order]
                 col = C["text"] if (len(groups) == 1 or len(members) > 1) else self.colors[members[0]]
                 ax.plot(px + px[:1], py + py[:1], color=col, lw=1.4, ls=(0, (4, 3)), zorder=4, clip_on=True)
                 for c, x, y in zip(order, px, py):
