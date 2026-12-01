@@ -98,10 +98,10 @@ def main() -> None:
         msgs = []
         load_model(found[0], cache=False, log=msgs.append)
         assert all("계산" in m for m in msgs), msgs
-        assert eng.axes() == MODEL_AXES
+        assert eng.axes() == MODEL_AXES + ["nbl"]
         assert eng.vop_bounds() == (0.4, 0.8)
         cond = {a: eng.default_value(a) for a in eng.axes()}
-        assert cond["cn"] == 0 and cond["lpu"] == 1 and cond["wl_ratio"] == 1, cond
+        assert cond["cn"] == 0 and cond["lpu"] == 1 and cond["wl_ratio"] == 1 and cond["nbl"] == 0, cond
 
         # z: 설정과 같은 식
         assert abs(z_from_yield(128, 0.99) - z_target({"array_mb": 128, "yield": 0.99})) < 1e-12
@@ -150,6 +150,58 @@ def main() -> None:
         assert abs(out.loc[0, "vmin_read_all_V"] - r0) < 0.005
         assert set(out["binding"]) <= {"read_all", "write_all", ""}
 
+        # NBL (write assist): write 의 z = (mu + Vop·NBL)/sigma → write Vmin 만 내려간다
+        assert "nbl" in eng.axes() and eng.default_value("nbl") == 0
+        c_nbl = dict(cond, nbl=10.0)
+        for name, s in eng.slots.items():
+            r0, r1 = eng.curves(s, cond, Z), eng.curves(s, c_nbl, Z)
+            if s.mode == "write":
+                assert np.allclose(r1["mu"] - r0["mu"], 0.10 * r0["vop"] * 1e3) and r1["vmin"] < r0["vmin"] - 0.01
+            else:
+                assert np.allclose(r1["mu"], r0["mu"]) and r1["vmin"] == r0["vmin"]
+        assert "nbl" not in eng.sensitivity(cond, Z)["read_all"]
+
+        # Global corner: 하나의 25°C 파일 (mode 키 없음) 을 read / write 둘 다 쓴다
+        cdir = work / "00c_corners"
+        cdir.mkdir()
+        cj = {"node": "fake", "temperature_C": 25, "reference": "TT", "source": "Vtsat", "unit": "mV",
+              "corners": {"FFG": {"cn": -30, "pu": -30}, "SSG": {"cn": 30, "pu": 30},
+                          "FSG": {"cn": -30, "pu": 30}, "SFG": {"cn": 30, "pu": -30}}, "warnings": ["test"]}
+        (cdir / "corners.json").write_text(json.dumps(cj))
+        from core.studio_engine import corners_for, find_corners, load_corners
+        cf = find_corners(found)
+        assert cf == [cdir / "corners.json"], cf
+        d = load_corners(cf[0])
+        assert d["mode"] == "*" and d["warnings"] == ["test"]
+        by_mode = {d["mode"]: d}
+        assert corners_for(by_mode, "read") is d["corners"] is corners_for(by_mode, "write")
+        cv = eng.corner_vmin(cond, by_mode, 0.0, Z)
+        assert cv["names"] == ["TT", "FFG", "SSG", "FSG", "SFG"]
+        # read 는 cn 이 클수록(SSG/SFG), write 는 pu 가 클수록(SSG/FSG) 나쁜 가짜 모델
+        assert cv["names"][int(np.nanargmax(cv["vmin"]["read_all"]))] in ("SSG", "SFG")
+        assert cv["names"][int(np.nanargmax(cv["vmin"]["write_all"]))] in ("SSG", "FSG")
+        assert np.allclose(cv["chip"], np.fmax(cv["vmin"]["read_all"], cv["vmin"]["write_all"]))
+        # 개선 100 % → corner 가 TT 로 줄어 모두 TT 와 같다
+        cv100 = eng.corner_vmin(cond, by_mode, 100.0, Z)
+        for v in cv100["vmin"].values():
+            assert np.allclose(v, v[0])
+        # worst 기준 sweep 는 TT 보다 항상 같거나 높고, 그 값은 corner 점 직접 계산의 max 와 같다
+        ax = list(cond)
+        sw_w = eng.sweep(cond, "sk", np.array([0.0]), Z, by_mode=by_mode, improve_pct=0.0)
+        sw_t = eng.sweep(cond, "sk", np.array([0.0]), Z)
+        for n in eng.slots:
+            assert sw_w[n].vmin[0] >= sw_t[n].vmin[0] - 1e-9
+            pts = eng.corner_points(cond, corners_for(by_mode, eng.slots[n].mode), 0.0)
+            direct = eng.vmin_batch(eng.slots[n], np.array([[p[a] for a in ax] for _, p in pts]), ax, Z)
+            assert abs(sw_w[n].vmin[0] - np.nanmax(effective_vmin(direct, eng.vop_bounds()))) < 1e-9
+        res, which = eng.worst_batch(eng.slots["read_all"], np.array([[cond[a] for a in ax]]), ax, Z, by_mode, 0.0)
+        assert which[0] in ("SSG", "SFG")
+        pl_w = eng.plane(cond, "cn", np.linspace(-30, 30, 3), "pu", np.linspace(-30, 30, 3), Z,
+                         by_mode=by_mode, improve_pct=50.0)
+        pl_t = eng.plane(cond, "cn", np.linspace(-30, 30, 3), "pu", np.linspace(-30, 30, 3), Z)
+        assert all(np.all(np.nan_to_num(pl_w[n].vmin, nan=9) >= np.nan_to_num(pl_t[n].vmin, nan=9) - 1e-9)
+                   for n in eng.slots)
+
         # 화면 (PySide6 와 DISPLAY 가 있을 때만. 화면 없는 서버: QT_QPA_PLATFORM=offscreen)
         if (os.environ.get("DISPLAY") or os.environ.get("QT_QPA_PLATFORM")) and \
                 importlib.util.find_spec("PySide6") is not None:
@@ -177,8 +229,21 @@ def gui_smoke(found) -> None:
         return False
     assert wait(lambda: not win.busy and win.rows)
     assert win.kpi["read_all"]["val"].text().endswith("V")
+    assert "*" in win.corner_sets, win.corner_sets          # 00c_corners/corners.json 자동으로
+    assert win.corner_table.rowCount() == 3 and win.corner_table.columnCount() == 6
+    before = win.kpi["read_all"]["val"].text()
+    win.rows["cn"].set_value(50)              # 슬라이더만 움직이면 계산하지 않는다
+    for _ in range(30):
+        app.processEvents()
+        QtCore_sleep(10)
+    assert win.pending and win.kpi["read_all"]["val"].text() == before
+    win.apply_conditions()                     # [계산]
+    assert not win.pending and win.kpi["read_all"]["val"].text() != before
     win.rows["cn"].set_value(30)
     win.refresh()
+    win.set_basis("worst")
+    assert win.basis == "worst" and "worst corner" in win.kpi["read_all"]["sub"].text()
+    assert all(bw.isChecked() for _, bw in win.basis_btns)
     for i in range(5):
         win.tabs.setCurrentIndex(i)
         app.processEvents()
@@ -186,6 +251,11 @@ def gui_smoke(found) -> None:
     assert wait(lambda: not win.busy)
     win.run_map()
     assert wait(lambda: not win.busy and "map" in win.last)
+    assert win.last["map_corner"][0] != "TT"
+    win.tabs.setCurrentIndex(1)
+    assert wait(lambda: not win.busy and win.last.get("sweep_basis", "TT") != "TT")
+    win.set_basis("tt")
+    assert win.basis == "tt"
     win.close()
     print("  화면: 5개 탭 그리기 OK")
 
