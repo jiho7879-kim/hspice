@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from scipy.interpolate import CubicSpline
 
+from . import accel
 from .gp import MODEL_FILE, Surrogate
 from .vmin import vmin_from_z
 
@@ -228,6 +229,13 @@ class _FastMean:
 
     def __init__(self, surr: Surrogate) -> None:
         self.surr = surr
+        self.tg = None                           # GPU 가 있으면 core.accel.TorchGP 두 개 (mu, log sigma)
+        dev = accel.device()
+        if dev is not None:
+            try:
+                self.tg = [accel.TorchGP(g, dev) for g in surr.models]
+            except Exception as ex:  # noqa: BLE001
+                accel.disable(str(ex))
         self.parts = []
         for g in surr.models:
             B = g.X / g.ls
@@ -253,12 +261,37 @@ class _FastMean:
             return run(0)
         return np.concatenate(list(_pool().map(run, starts)))
 
+    def _gpu(self, Xs: np.ndarray, with_std: bool):
+        if self.tg is None:
+            return None
+        try:
+            return self.tg[0].predict(Xs, with_std), self.tg[1].predict(Xs, with_std)
+        except Exception as ex:  # noqa: BLE001  (GPU 메모리 부족 등 → 이후 CPU)
+            accel.disable(str(ex))
+            self.tg = None
+            return None
+
     def __call__(self, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         su = self.surr
         Xs = su.scaler.transform(np.asarray(X, dtype=np.float64))
-        a = self._one(Xs, self.parts[0])
-        b = self._one(Xs, self.parts[1])
+        r = self._gpu(Xs, False)
+        if r is not None:
+            a, b = r[0][0], r[1][0]
+        else:
+            a = self._one(Xs, self.parts[0])
+            b = self._one(Xs, self.parts[1])
         return a * su.t_std[0] + su.t_mean[0], np.exp(b * su.t_std[1] + su.t_mean[1])
+
+    def with_std(self, X: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Surrogate.predict(with_std=True) 와 같은 값 (GPU 가 있으면 GPU 에서)."""
+        su = self.surr
+        r = self._gpu(su.scaler.transform(np.asarray(X, dtype=np.float64)), True)
+        if r is None:
+            return su.predict(X, with_std=True)
+        (a, sa), (b, sb) = r
+        s0, s1 = su.t_std
+        sg = np.exp(b * s1 + su.t_mean[1])
+        return a * s0 + su.t_mean[0], sa * s0, sg, sg * sb * s1
 
 
 @dataclass
@@ -373,8 +406,23 @@ def _load_surrogate(path: Path, cache: bool, log: Callable[[str], None]) -> Tupl
                 continue
             except Exception:
                 ok = False
-        log(f"{path.parent.name}: {nm} GP 행렬 계산 중 ({n:,}행, 처음 한 번만)")
-        s.models[col] = s._final(col)
+        dev = accel.device()
+        log(f"{path.parent.name}: {nm} GP 행렬 계산 중 ({n:,}행, 처음 한 번만"
+            + (", GPU" if dev is not None else "") + ")")
+        s.models[col] = None
+        if dev is not None:
+            try:
+                c, ls, w = s._parts(col)
+                Xs = s.scaler.transform(s.x_train)
+                t = (s._targets()[:, col] - s.t_mean[col]) / s.t_std[col]
+                L, a = accel.final_gp(Xs, t, s.noise_sd(col) ** 2 + w + 1e-10, c, ls, dev)
+                g = gpmod._ExactGP.__new__(gpmod._ExactGP)
+                g.X, g.c, g.ls, g.L, g.a = Xs, c, ls, L, a
+                s.models[col] = g
+            except Exception as ex:  # noqa: BLE001
+                log(f"GPU 로 못 해서 CPU 로 계산합니다: {ex}")
+        if s.models[col] is None:
+            s.models[col] = s._final(col)
         if cdir is not None:
             try:
                 for arr, fn in ((s.models[col].L, f"L_{nm}.npy"), (s.models[col].a, f"a_{nm}.npy")):
@@ -548,12 +596,12 @@ class Engine:
                  with_std: bool) -> Tuple[np.ndarray, ...]:
         """→ mu, mu_sd, sigma, sigma_sd (N, nv), V. mu 에는 가상 축(NBL) assist 가 더해져 있다."""
         X = self._matrix(slot, conds, cond_axes, vops)
+        fm = self._fast.get(id(slot.surr))
+        if fm is None:
+            fm = self._fast[id(slot.surr)] = _FastMean(slot.surr)
         if with_std:
-            mu, mu_sd, sg, sg_sd = slot.surr.predict(X, with_std=True)
+            mu, mu_sd, sg, sg_sd = fm.with_std(X)
         else:
-            fm = self._fast.get(id(slot.surr))
-            if fm is None:
-                fm = self._fast[id(slot.surr)] = _FastMean(slot.surr)
             mu, sg = fm(X)
             mu_sd = sg_sd = np.full(len(X), np.nan)
         n, nv = len(conds), len(vops)

@@ -94,7 +94,7 @@ def main() -> None:
         ref, _ = Surrogate.load(found[0])
         Xq = ref.x_train[:7] + 0.01
         for x, y in zip(again.surr.predict(Xq), ref.predict(Xq)):
-            assert np.allclose(x, y, rtol=0, atol=1e-12)
+            assert np.allclose(x, y, rtol=0, atol=1e-9)   # GPU(torch) Cholesky 는 반올림만 다름 (1e-6 mV)
         msgs = []
         load_model(found[0], cache=False, log=msgs.append)
         assert all("계산" in m for m in msgs), msgs
