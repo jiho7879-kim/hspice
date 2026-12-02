@@ -238,6 +238,32 @@ def main(argv: Optional[List[str]] = None) -> None:
     sys.exit(app.exec())
 
 
+def _display_field(xs, ys, V, vb, up: int = 4, pad: float = 0.05):
+    """Contour 그림용 값. 계산값(V)은 그대로 두고 그리기만:
+    1) Vop 범위 밖은 [하한 - pad, 상한 + pad] 로 누른다. 2.0 V 같은 외삽값이나 'fail' 을 그대로 두면 이웃 격자점과
+       선형 보간할 때 0.6 → 0.8 V 색 띠가 한 칸의 몇 % 안에 몰려 목표선 바로 옆에 fail 색이 붙어 보인다.
+    2) 추정 못 한 점(NaN)은 이웃 값의 평균으로 메운다 (경계값 고정한 Laplace 반복) → 빈칸 없이 주변과 이어짐.
+    3) 격자를 up 배로 촘촘히 해 bicubic 보간 (격자점 값은 그대로) → 매끈한 경계."""
+    import numpy as np
+    from scipy.interpolate import RectBivariateSpline
+    lo, hi = vb[0] - pad, vb[1] + pad
+    D = np.clip(np.asarray(V, float), lo, hi)
+    nan = np.isnan(D)
+    if nan.all():
+        D = np.full(D.shape, hi)
+    elif nan.any():
+        D[nan] = hi
+        for _ in range(400):
+            P = np.pad(D, 1, mode="edge")
+            D[nan] = ((P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:]) / 4.0)[nan]
+    if len(xs) < 4 or len(ys) < 4:
+        return np.asarray(xs), np.asarray(ys), D
+    fx = np.linspace(xs[0], xs[-1], (len(xs) - 1) * up + 1)
+    fy = np.linspace(ys[0], ys[-1], (len(ys) - 1) * up + 1)
+    F = RectBivariateSpline(ys, xs, D, kx=3, ky=3, s=0)(fy, fx)
+    return fx, fy, np.clip(F, lo, hi)
+
+
 def bench(paths: List[Path], cache: bool = True, vop_step: float = 0.005) -> Dict[str, float]:
     """화면 없이 GUI 와 같은 계산의 시간을 잰다 (속도 문제를 알려 줄 때 이 출력을 붙여 주세요)."""
     import time
@@ -1787,37 +1813,50 @@ if _QT:
             ox, oy = ref.get(xa, 0.0), ref.get(ya, 0.0)
             fig = self.cv_map.fig
             fig.clear()
-            ax = fig.subplots(1, 1)
-            XX, YY = np.meshgrid(xs + ox, ys + oy)
-            # 색은 Vop 범위(예: 0.4~0.8 V) 고정. 위(> 0.8 = 사실상 fail)는 조금 더 진한 빨강, 아래(≤ 0.4)는 진한 초록.
-            # 추정도 못 한 점(NaN, 매우 높은 Vmin)은 fail 로 보고 '위' 색으로 칠한다 → 빈칸·빗금 없음.
-            Vf = np.where(np.isnan(V), vb[1] + 1.0, V)
-            Vm = np.ma.masked_invalid(Vf)
+            # 정사각형 그림 | color bar | legend (그림 밖 오른쪽)
+            gs = fig.add_gridspec(1, 3, width_ratios=[1.0, 0.035, 0.62], wspace=0.06,
+                                  left=0.07, right=0.99, top=0.93, bottom=0.11)
+            ax = fig.add_subplot(gs[0])
+            ax.set_box_aspect(1)
+            ax.set_anchor("E")                     # 정사각형으로 줄어든 그림을 color bar 쪽에 붙인다
+            cax = fig.add_subplot(gs[1])
+            lax = fig.add_subplot(gs[2])
+            lax.axis("off")
+            # 그릴 값: Vop 범위 밖은 그 경계 근처로 눌러(clip) 주고, 추정 못 한 점(NaN)은 이웃 값으로 메운 뒤
+            # 4배 촘촘한 격자로 cubic 보간 → 외삽 부분도 주변과 이어지고, 목표선 옆에 fail 색이 붙어 보이지 않는다.
+            fx, fy, D = _display_field(xs, ys, V, vb)
+            XX, YY = np.meshgrid(fx + ox, fy + oy)
             import matplotlib.pyplot as _plt
             cmap = _plt.get_cmap("RdYlGn_r").copy()
             cmap.set_over("#7A0019")
             cmap.set_under("#004D25")
-            cf = ax.contourf(XX, YY, Vf, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
-            cb = fig.colorbar(cf, ax=ax, pad=0.01, extend="both")
+            cf = ax.contourf(XX, YY, D, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
+            cb = fig.colorbar(cf, cax=cax, extend="both")
             cb.set_label(f"Vmin (V)   (> {vb[1]:g} = fail)")
             handles = []
             if tgt is not None:
-                if Vm.count() and np.nanmin(V) <= tgt <= np.nanmax(V):
-                    cs = ax.contour(XX, YY, Vm, levels=[tgt], colors=C["text"], linewidths=2.2)
+                if np.isfinite(D).any() and np.nanmin(D) <= tgt <= np.nanmax(D):
+                    cs = ax.contour(XX, YY, D, levels=[tgt], colors=C["text"], linewidths=2.2)
                     ax.clabel(cs, fmt=lambda v: f"{v:.3f} V", fontsize=8)
                 handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
-                        Vi = np.ma.masked_invalid(np.where(np.isnan(ext[n]), vb[1] + 1.0, ext[n]).reshape(shape))
-                        if Vi.count() and Vi.min() <= tgt <= Vi.max():
-                            ax.contour(XX, YY, Vi, levels=[tgt], colors=self.colors[n], linewidths=1.4,
+                        Di = _display_field(xs, ys, ext[n].reshape(shape), vb)[2]
+                        if np.nanmin(Di) <= tgt <= np.nanmax(Di):
+                            ax.contour(XX, YY, Di, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
                         handles.append(Line2D([], [], color=self.colors[n], lw=1.4, ls="--",
                                               label=f"{self.engine.slots[n].title} limit"))
                 frac = (np.isfinite(V) & (V <= tgt)).mean()
+                # 목표선 근처 실제 기울기 (계산값 그대로, 그림 보정 전): |∇Vmin| mV / mV. 크면 경계가 정말 가파른 것
+                gy_, gx_ = np.gradient(V * 1e3, ys, xs)
+                gm = np.hypot(gx_, gy_)
+                near = np.isfinite(gm) & (np.abs(V - tgt) < 0.03)
+                slope = (f"목표선 ±30 mV 안 기울기 |∇Vmin| 중앙 {np.median(gm[near]):.1f}, "
+                         f"최대 {np.max(gm[near]):.1f} mV/mV.   " if near.any() else "")
                 if not self.dirty["map"]:
                     self.mp_result.setText(
-                        f"<b>목표 {tgt:.3f} V 를 만족하는 면적: {frac:.0%}</b> (격자 {len(xs)}×{len(ys)}).   "
+                        f"<b>목표 {tgt:.3f} V 를 만족하는 면적: {frac:.0%}</b> (격자 {len(xs)}×{len(ys)}).   " + slope +
                         f"[{basis}]   색 범위 {vb[0]:g}~{vb[1]:g} V (진한 빨강 = {vb[1]:g} V 초과, 사실상 fail).   "
                         f"학습 범위 밖(회색 점선 너머)은 외삽.   ★ = 현재 조건 (TT).")
             # 학습 범위 밖 (외삽) 은 같은 방식으로 계산해 그리고, 경계만 가는 점선으로
@@ -1850,8 +1889,8 @@ if _QT:
                             bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C["border"], alpha=0.9))
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0,
                                   label="현재 조건 (TT)" if cr is not None else "현재 조건"))
-            ax.legend(handles=handles, loc="upper right", frameon=True, facecolor="white", framealpha=0.85,
-                      edgecolor=C["border"])
+            lax.legend(handles=handles, loc="center left", frameon=True, facecolor="white", framealpha=0.95,
+                       edgecolor=C["border"], borderaxespad=0.0)
             rs = self._tt_abs_set() or {}
             rt = rs.get("temperature_C")
             rt = f" @{rt:g}°C" if rt is not None else ""
