@@ -204,12 +204,15 @@ def m_sim(c: str, cfg) -> None:
     v = ask("PrimeSim 버전 (Enter = .lib 에서 자동)", "")
     if v:
         a += ["--version", v]
+    run("00s_simulate.py", a + ["--status"])
     run("00s_simulate.py", a + ["--dry-run"])
     if not yes("\n위 명령으로 제출할까요?", True):
         return
     if yes("결과가 이미 있는 덱도 다시 돌릴까요 (--redo)?", False):
         a.append("--redo")
-    elif yes("제출했지만 결과가 아직 없는 덱도 다시 낼까요 (--resubmit, 시뮬레이션이 실패했을 때)?", False):
+    elif yes("bjobs 로 실패(EXIT, 끝났는데 결과 없음)한 덱만 다시 낼까요 (--resubmit-failed)?", False):
+        a.append("--resubmit-failed")
+    elif yes("제출했지만 결과가 아직 없는 덱을 전부 다시 낼까요 (--resubmit)?", False):
         a.append("--resubmit")
     run("00s_simulate.py", a)
 
@@ -345,25 +348,52 @@ def m_status(c: str, cfg) -> None:
             print(f"  · {m} 덱 폴더 {d}: 덱 {n}개, 결과 파일 {r}개")
 
 
-def wait_sims(cfg, dirs: List[Path]) -> bool:
-    """모든 덱에 결과가 생길 때까지 기다린다. → True 면 다음 단계로."""
+def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:
+    """모든 덱에 결과가 생길 때까지 기다린다. → True 면 다음 단계로.
+    bjobs 로 job 상태(PEND/RUN/EXIT)를 같이 보고, 큐에 남은 job 이 없는데 결과가 없는 덱(실패)이 있으면 묻는다.
+    bjobs 를 못 쓰면 결과 파일 수만 보고, 오래 늘지 않으면 묻는다."""
+    import importlib
     import time
-    from core.pipeline import deck_status
+    sim = importlib.import_module("00s_simulate")
+    sc = cfg.get("simulate") or {}
     pat = cfg["deck"]["pattern"]
     every = ask("결과 확인 간격 (초)", 300, int)
-    stall_min = ask("결과가 이 시간(분) 동안 하나도 안 늘면 물어보기", 60, int)
+    stall_min = ask("(bjobs 를 못 쓸 때) 결과가 이 시간(분) 동안 안 늘면 물어보기", 60, int)
     print("기다리는 중... (Ctrl+C 로 멈춤. 나중에 '남은 단계 한번에 진행'을 다시 누르면 이어서 함)")
-    last, last_t = -1, time.time()
+    last, last_t, rechecked = -1, time.time(), False
     while True:
-        st = [deck_status(d, pat) for d in dirs]
-        done, total = sum(x["done"] for x in st), sum(x["decks"] for x in st)
-        print(f"  {time.strftime('%H:%M:%S')}  결과 {done}/{total}  "
-              + "  ".join(f"{d.name} {x['done']}/{x['decks']}" for d, x in zip(dirs, st)))
-        if total and done >= total:
+        cl = sim.classify(dirs, pat, sc)
+        n = {k: len(cl[k]) for k in ("done", "active", "failed", "unknown", "new")}
+        total = sum(n.values())
+        print(f"  {time.strftime('%H:%M:%S')}  결과 {n['done']}/{total} · 대기/실행 {n['active']} · 실패 {n['failed']}"
+              + (f" · 상태 모름 {n['unknown']}" if n["unknown"] else "") + (f" · 미제출 {n['new']}" if n["new"] else "")
+              + ("" if cl["bjobs"] else "  (bjobs 없음: 결과 파일로만 판단)"))
+        if total and n["done"] >= total:
             return True
-        if done > last:
-            last, last_t = done, time.time()
-        elif time.time() - last_t > stall_min * 60:
+        if cl["bjobs"] and n["active"] == 0 and n["unknown"] == 0 and (n["failed"] or n["new"]):
+            if not rechecked:          # job 이 막 끝나 결과 파일이 늦게 보이는 경우를 한 번 더 본다
+                rechecked = True
+                time.sleep(min(every, 60))
+                continue
+            sim.print_status(cl)
+            i = choose(f"큐에 남은 job 이 없는데 결과가 없는 덱이 {n['failed'] + n['new']}개 있습니다",
+                       ["실패한 덱 다시 제출하고 계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)",
+                        "여기서 멈추기"], default=0)
+            if i == 0:
+                args = ["--config", cfg_path or cfg["_path"], "--resubmit-failed"]
+                for d in dirs:
+                    args += ["--dir", str(d)]
+                run("00s_simulate.py", args)
+                rechecked = False
+            elif i == 1:
+                return True
+            else:
+                return False
+        else:
+            rechecked = False
+        if n["done"] > last:
+            last, last_t = n["done"], time.time()
+        elif n["active"] == 0 and time.time() - last_t > stall_min * 60:
             i = choose(f"{stall_min}분 동안 새 결과가 없습니다 (시뮬레이션 실패나 큐 대기일 수 있음)",
                        ["계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)", "여기서 멈추기"], default=0)
             if i == 0:
@@ -408,7 +438,7 @@ def m_all(c: str, cfg) -> None:
             return
         if s.sim_dirs and not s.done():
             try:
-                if not wait_sims(cfg, s.sim_dirs):
+                if not wait_sims(cfg, s.sim_dirs, c):
                     print("\n멈췄습니다. 시뮬레이션이 끝나면 다시 '남은 단계 한번에 진행'을 누르세요.")
                     return
             except KeyboardInterrupt:
