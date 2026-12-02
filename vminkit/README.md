@@ -212,7 +212,8 @@ python vminkit/04_studio.py                                             # 화면
     X / Y 범위를 직접 넣을 수 있다 (NFET / PFET Vt shift 축 기본 ±100 mV).
     corners.json 에 TT Vtsat(vtsat_mV) 이 있으면 cn / pu 축을 절대값으로 그린다
     (NFET = (PG+PD)/2 + cn, PFET = |PU| + pu, [Vt 절대값으로 표시] 로 끔).
-  - 민감도: 축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin 변화 (tornado).
+  - 민감도: Tornado (한 축만 학습 범위 또는 Global corner 범위 양 끝으로 옮겼을 때 ΔVmin, 큰 순) +
+    Margin 표 (Vmin(Read / Write max) 이 목표 Vmin 에 닿기까지 축마다 − / + 방향으로 남은 여유, 작은 순. * = 외삽).
   - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
 - Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.
   가장 낮은 Vop 에서 이미 목표 z 를 넘으면 `≤ 0.40 V`, 가장 높은 Vop 에서도 못 넘으면 `> 0.80 V` 로 표시한다.
