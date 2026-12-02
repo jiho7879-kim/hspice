@@ -214,6 +214,7 @@ python vminkit/04_studio.py                                             # 화면
     cn, pu 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의 색과 같다 (자동 테스트로 5 mV 안 확인).
     Contour 에는 기준(TT / Worst) 선택이 없다. corners.json 이 있으면 [Global corner box 표시] 로 box 만 켜고 끈다.
     색은 Vop 범위(예: 0.4~0.8 V) 고정, 넘는 곳은 조금 더 진한 색. 학습 범위 밖도 외삽값으로 채우고 점선 box 로만 표시.
+    학습 범위 밖 칸만 그림에서 살짝 smoothing (평면 추세 유지, 범위 안 격자값·corner 숫자·CSV 값은 그대로).
     그릴 때만 범위 밖 값을 경계 ±50 mV 로 누르고, 추정 못 한 점은 이웃 값으로 메운 뒤 4배 격자로 bicubic 보간한다
     (계산값·면적·box 숫자는 그대로). 결과 줄에 목표선 근처 실제 기울기 |∇Vmin| (mV/mV) 를 보여 준다.
     그림은 정사각형, legend 는 color bar 오른쪽.
