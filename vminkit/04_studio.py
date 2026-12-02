@@ -205,7 +205,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         ps = (discover_models(a.config) if a.config else []) + [Path(p) for p in a.model]
         if not ps:
             raise SystemExit("--bench 는 --config 또는 --model 이 필요합니다")
-        bench(ps, cache=not a.no_cache, vop_step=a.vop_step)
+        bench(ps, cache=not a.no_cache, vop_step=a.vop_step, config=a.config)
         return
 
     if a.scale:
@@ -229,6 +229,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     from core.studio_engine import discover_models
     if a.config:
         paths += discover_models(a.config)
+        win.set_node_config(a.config)
         if not paths:
             print(f"[주의] {a.config} 의 work_dir 에서 model.pkl 을 못 찾았습니다.")
     paths += [Path(p) for p in a.model]
@@ -264,7 +265,8 @@ def _display_field(xs, ys, V, vb, up: int = 4, pad: float = 0.05):
     return fx, fy, np.clip(F, lo, hi)
 
 
-def bench(paths: List[Path], cache: bool = True, vop_step: float = 0.005) -> Dict[str, float]:
+def bench(paths: List[Path], cache: bool = True, vop_step: float = 0.005,
+          config: Optional[str] = None) -> Dict[str, float]:
     """화면 없이 GUI 와 같은 계산의 시간을 잰다 (속도 문제를 알려 줄 때 이 출력을 붙여 주세요)."""
     import time
 
@@ -285,7 +287,8 @@ def bench(paths: List[Path], cache: bool = True, vop_step: float = 0.005) -> Dic
     cond = {a: eng.default_value(a) for a in eng.axes()}
     z = eng.default_z() or 6.0
     sets: Dict[str, Any] = {}
-    for cp in find_corners([s.path for s in eng.slots.values()]):
+    from core.studio_engine import corners_per_temperature
+    for cp in find_corners([s.path for s in eng.slots.values()], corners_per_temperature(config)):
         d = load_corners(cp)
         sets[f"{d['mode']}@{d.get('temperature_C')}"] = d
 
@@ -511,6 +514,7 @@ if _QT:
             self.dirty = {"sweep": True, "map": True, "sens": True}
             self.last: Dict[str, Any] = {}
             self.yield_state: Optional[Dict[str, Any]] = None
+            self.per_temp = False      # 설정 corners.per_temperature: 온도별 corners.json (기본: 25°C 하나)
             self.corner_sets: Dict[str, Dict[str, Any]] = {}   # mode ('read', 'write', '*') → corners.json
             self.improve = 0.0
             self.basis = "tt"                                  # 'tt' | 'worst' (현재 조건·sweep·Contour 탭 공통)
@@ -740,7 +744,9 @@ if _QT:
                 for p in rec[:6]:
                     cl.addWidget(_lab(p, "subtle"))
                 rb = QW.QHBoxLayout()
-                rb.addWidget(_btn("최근 모델 다시 열기", lambda: self.load_models([Path(p) for p in rec])))
+                rb.addWidget(_btn("최근 모델 다시 열기", lambda: (
+                    setattr(self, "per_temp", bool(_load_recent().get("per_temperature", False))),
+                    self.load_models([Path(p) for p in rec]))))
                 rb.addStretch(1)
                 cl.addSpacing(6)
                 cl.addLayout(rb)
@@ -2393,7 +2399,16 @@ if _QT:
                                            "이 설정의 work_dir/02_train 에서 model.pkl 을 찾지 못했습니다.\n"
                                            "02_train.py 를 먼저 실행했는지, 실행 위치(work_dir 기준)를 확인하세요.")
                 return
+            self.set_node_config(p)
             self.pick_models(found)
+
+        def set_node_config(self, path) -> None:
+            """노드 설정에서 corners.per_temperature 를 읽는다 (없으면 False = 25°C corners.json 하나)."""
+            from core.studio_engine import corners_per_temperature
+            pt = corners_per_temperature(path)
+            if pt != self.per_temp:
+                self.per_temp = pt
+                self.corner_sets = {}          # 다음 모델 불러오기 때 이 규칙으로 다시 찾음
 
         def pick_models(self, found: List[Path]) -> None:
             """찾은 모델이 여럿이면 고르는 창. 기본: mode 마다 _all(전체 데이터) 이 있으면 그것."""
@@ -2463,11 +2478,12 @@ if _QT:
                     self.engine.add(s)
                 rec = _load_recent()
                 rec["models"] = [str(s.path) for s in self.engine.slots.values()]
+                rec["per_temperature"] = self.per_temp
                 _save_recent(rec)
                 if not self.rows:          # 처음 연 모델이면 수율 목표를 그 모델 meta 에서
                     self.yield_state = None
                 from core.studio_engine import find_corners
-                new = [c for c in find_corners([s.path for s in self.engine.slots.values()])
+                new = [c for c in find_corners([s.path for s in self.engine.slots.values()], self.per_temp)
                        if str(c) not in {d["path"] for d in self.corner_sets.values()}]
                 if new:                    # work_dir/00c_corners/<mode>/corners.json 자동으로
                     self.set_corners(new, quiet=True)

@@ -192,8 +192,9 @@ python vminkit/04_studio.py                                             # 화면
   Global 개선 % 만큼 corner 가 TT 쪽으로 줄어든다 (offset × (1 − 개선%)).
 - 기준 [TT | Worst corner]: 현재 조건 Vmin, 단일축 탭 안에서 고른다 (두 탭이 같이 바뀜). Contour 는 기준 선택 없이 [Global corner box 표시] 만 켜고 끈다.
   Worst corner = 왼쪽 조건을 TT 로 보고 read 는 FSG, write 는 SFG corner 점의 Vmin. corner 오프셋(cn, sk, pu)은
-  모델 meta 의 temperature_C 와 같은 온도의 corners.json (00c_corners/T125, Tm40 …) 을 쓰고, 없으면 가장 가까운 온도
-  파일을 쓰고 경고한다.
+  기본은 `00c_corners/corners.json` (25 °C) 하나를 모든 mode 에 쓴다 (예전 T125/, Tm40/ 가 있어도 무시).
+  노드 설정 `corners.per_temperature: true` 로 열면 (`--config` 또는 [노드 설정에서 찾기]) 모델 온도와 같은
+  corners.json 을 고르고, 없으면 가장 가까운 온도. 설정 없이 모델만 열면 false 로 본다.
 - signoff corner 보정: `work_dir/00d_corner_mc/<mode>/correction.pkl` (00d_corner_mc.py) 이 있으면 모델을 열 때 읽어
   GP 예측 μ, σ 에 corner MC 잔차를 더한다 (TT 에서 0, corner 쪽으로 선형, Global 개선 % 만큼 줄어듦, 불확도는 그대로).
   왼쪽 Global corner 아래 [MC corner 보정] 에서 고른다: worst (기본, 점마다 보정 전/후 중 z 가 낮은 쪽 → Vmin 은
