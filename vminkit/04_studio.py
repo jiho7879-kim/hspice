@@ -239,12 +239,35 @@ def main(argv: Optional[List[str]] = None) -> None:
     sys.exit(app.exec())
 
 
-def _display_field(xs, ys, V, vb, up: int = 4, pad: float = 0.05):
+def _smooth_linear(D, sigma: float):
+    """가우시안 smoothing (축마다). 가장자리는 홀수 반사(2·끝값 − 안쪽 값)로 채워 직선(평면) 추세는 그대로 둔다
+    → 사선 등고선이 가장자리에서 휘지 않는다."""
+    import numpy as np
+    r = max(1, int(np.ceil(3 * sigma)))
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    out = np.asarray(D, float)
+    for axis in (0, 1):
+        A = np.moveaxis(out, axis, 0)
+        n = len(A)
+        rr = min(r, n - 1)
+        lo = 2 * A[0] - A[1:rr + 1][::-1]
+        hi = 2 * A[-1] - A[-rr - 1:-1][::-1]
+        P = np.concatenate([lo, A, hi])
+        kk = k[r - rr:r + rr + 1] / k[r - rr:r + rr + 1].sum()
+        S = sum(kk[j] * P[j:j + n] for j in range(len(kk)))
+        out = np.moveaxis(S, 0, axis)
+    return out
+
+
+def _display_field(xs, ys, V, vb, up: int = 4, pad: float = 0.05, extrap=None, sigma: float = 1.5):
     """Contour 그림용 값. 계산값(V)은 그대로 두고 그리기만:
     1) Vop 범위 밖은 [하한 - pad, 상한 + pad] 로 부드럽게(tanh) 누른다. 2.0 V 같은 외삽값이나 'fail' 을 그대로 두면 이웃 격자점과
        선형 보간할 때 0.6 → 0.8 V 색 띠가 한 칸의 몇 % 안에 몰려 목표선 바로 옆에 fail 색이 붙어 보인다.
     2) 추정 못 한 점(NaN)은 이웃 값의 평균으로 메운다 (경계값 고정한 Laplace 반복) → 빈칸 없이 주변과 이어짐.
-    3) 격자를 up 배로 촘촘히 해 bicubic 보간 (격자점 값은 그대로) → 매끈한 경계."""
+    3) 외삽 칸(extrap: 학습 범위 밖 축, 또는 Vop 범위 밖 값)만 살짝 smoothing. 외삽 GP 의 잔물결로 등고선이
+       쭈글쭈글해지는 것을 줄인다. 계산값이 있는 범위 안 칸은 그대로 (경계에서 바깥으로 갈수록 0 → 1 로 섞음).
+    4) 격자를 up 배로 촘촘히 해 bicubic 보간 (격자점 값은 그대로) → 매끈한 경계."""
     import numpy as np
     from scipy.interpolate import RectBivariateSpline
     lo, hi = vb[0] - pad, vb[1] + pad
@@ -265,6 +288,13 @@ def _display_field(xs, ys, V, vb, up: int = 4, pad: float = 0.05):
             D[nan] = ((P[:-2, 1:-1] + P[2:, 1:-1] + P[1:-1, :-2] + P[1:-1, 2:]) / 4.0)[nan]
     if len(xs) < 4 or len(ys) < 4:
         return np.asarray(xs), np.asarray(ys), D
+    M = np.zeros(D.shape, bool) if extrap is None else np.asarray(extrap, bool).reshape(D.shape).copy()
+    with np.errstate(invalid="ignore"):
+        M |= (np.asarray(V, float) > vb[1] + 1e-9) | (np.asarray(V, float) < vb[0] - 1e-9) | nan
+    if M.any() and not M.all() and sigma > 0:
+        from scipy.ndimage import distance_transform_edt
+        w = np.clip(distance_transform_edt(M) / 2.0, 0.0, 1.0)     # 범위 안 0, 한 칸 밖 0.5, 두 칸 밖부터 1
+        D = (1 - w) * D + w * _smooth_linear(D, sigma)
     fx = np.linspace(xs[0], xs[-1], (len(xs) - 1) * up + 1)
     fy = np.linspace(ys[0], ys[-1], (len(ys) - 1) * up + 1)
     F = RectBivariateSpline(ys, xs, D, kx=3, ky=3, s=0)(fy, fx)
@@ -1874,7 +1904,10 @@ if _QT:
             lax.axis("off")
             # 그릴 값: Vop 범위 밖은 그 경계 근처로 눌러(clip) 주고, 추정 못 한 점(NaN)은 이웃 값으로 메운 뒤
             # 4배 촘촘한 격자로 cubic 보간 → 외삽 부분도 주변과 이어지고, 목표선 옆에 fail 색이 붙어 보이지 않는다.
-            fx, fy, D = _display_field(xs, ys, V, vb)
+            (txl_, txh_), (tyl_, tyh_) = self.engine.axis_range(xa), self.engine.axis_range(ya)
+            XXg, YYg = np.meshgrid(xs, ys)
+            exm = (XXg < txl_ - 1e-9) | (XXg > txh_ + 1e-9) | (YYg < tyl_ - 1e-9) | (YYg > tyh_ + 1e-9)
+            fx, fy, D = _display_field(xs, ys, V, vb, extrap=exm)
             XX, YY = np.meshgrid(fx + ox, fy + oy)
             import matplotlib.pyplot as _plt
             cmap = _plt.get_cmap("RdYlGn_r").copy()
@@ -1891,7 +1924,7 @@ if _QT:
                 handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
-                        Di = _display_field(xs, ys, ext[n].reshape(shape), vb)[2]
+                        Di = _display_field(xs, ys, ext[n].reshape(shape), vb, extrap=exm)[2]
                         if np.nanmin(Di) <= tgt <= np.nanmax(Di):
                             ax.contour(XX, YY, Di, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
@@ -1908,7 +1941,7 @@ if _QT:
                     else:
                         V0 = E0.get(key)
                     if V0 is not None:
-                        D0 = _display_field(xs, ys, V0.reshape(shape), vb)[2]
+                        D0 = _display_field(xs, ys, V0.reshape(shape), vb, extrap=exm)[2]
                         if np.nanmin(D0) <= tgt <= np.nanmax(D0):
                             ax.contour(XX, YY, D0, levels=[tgt], colors=C["text"], linewidths=1.3, linestyles=":")
                         handles.append(Line2D([], [], color=C["text"], lw=1.3, ls=":", label="target (보정 전)"))
