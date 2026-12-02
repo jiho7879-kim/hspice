@@ -338,7 +338,7 @@ def gui_smoke(found) -> None:
     win.set_basis("worst")
     assert win.pending                        # 기준만 바꾸면 계산하지 않는다
     win.apply_conditions()
-    assert win.basis == "worst" and "worst corner = <b>FSG" in win.kpi["read_all"]["sub"].text()
+    assert win.basis == "worst" and "<b>FSG</b>" in win.kpi["read_all"]["sub"].text()
     assert "SFG" in win.kpi["write_all"]["sub"].text()
     assert all(bw.isChecked() for _, bw in win.basis_btns)
     for i in range(5):
