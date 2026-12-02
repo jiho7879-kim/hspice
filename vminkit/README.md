@@ -282,7 +282,7 @@ corners.json 이 있으면 `tools/budget_curve.py` 도 corner box 안의 hold-ou
 ## Signoff corner 보정 (선택): 00d_corner_mc
 
 ```bash
-python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json gen        # FSG/SFG MC 덱 (mode 당 200개)
+python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json gen        # FSG/SFG MC 덱 (mode 당 100개)
 (덱을 PrimeSim 으로 시뮬레이션)
 python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json extract    # → 00d_corner_mc/<mode>/dataset_<mode>.csv
 python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json fit        # 02_train 뒤. → correction.pkl, fit_<mode>.md
@@ -291,7 +291,8 @@ python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json fit       
 학습 덱은 TT + VTMSKEW 로 global 을 흉내 내므로 실제 corner 모델과 어긋날 수 있다 (논문 FSG Vmin +23 mV).
 signoff corner(FSG, SFG)를 실제 corner 모델(#CORNER#)로 local MC 해서, 메인 GP 는 그대로 두고 corner 에서의
 잔차(mu, log sigma)만 더한다. 논문 docs/decisions/corner_recalibration_20260709.md 의 채택안(per-corner residual)과 같다.
-- 덱: corner 2 × Vop 5 × local 조건 20 (1번 nominal + Sobol 19, lpu·l_com·l_sk·mpu·m_com·m_sk·WLUD). VTMSKEW = 0.
+- 덱: corner 2 × Vop 5 × local 조건 `corner_mc.n_points` (기본 10: 1번 nominal + Sobol 9, lpu·l_com·l_sk·mpu·m_com·m_sk·WLUD). VTMSKEW = 0.
+  n_points 를 바꿔도 앞 k 개는 같은 조건이라 이미 돌린 결과를 쓴다. `fit_<mode>.md` 의 "local 조건 수를 줄인다면" 표가 k 별 오차를 보여 준다.
   기본 폴더 `work_dir/00d_corner_mc/<mode>/decks` (학습 sim_dirs 와 같으면 멈춘다). 설정 `corner_mc` 는 선택.
 - 보정: 논문 방식(Vop 별 잔차) 하나. 잔차가 local 조건에 따라 달라지면 그 차이까지 자동으로 반영한다 (고를 옵션 없음).
   corner 위치는 `00c_corners/corners.json` (25 °C. `corners.per_temperature: true` 면 mode 온도 파일).

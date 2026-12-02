@@ -74,7 +74,7 @@ def main():
         cfg = json.load(open(ROOT / "configs" / "example_node.json", encoding="utf-8"))
         work = tmp / "work"
         cfg["work_dir"] = str(work)
-        cfg.pop("corner_mc", None)
+        cfg["corner_mc"] = {"n_points": 20}     # 기본은 10. 축 의존 판정을 보려고 20
         cfg["deck_template"]["include"] = str(tmp / "inc.tpl")
         vals = cfg["deck_template"]["values"]
         for k, v in list(vals.items()):
@@ -130,6 +130,9 @@ def main():
             {"temperature_C": 25, "reference": "TT", "corners": OFF}))
         cmc.main(["fit", "--config", str(cp)])
         md = (work / "00d_corner_mc" / "read" / "fit_read.md").read_text(encoding="utf-8")
+        assert "local 조건 수를 줄인다면" in md and "| SFG | 10 | 50 |" in md
+        lp = cmc.local_points(cmc.load_config(str(cp)), 20, 2031)
+        assert cmc.local_points(cmc.load_config(str(cp)), 10, 2031) == lp[:10]   # n_points 를 줄여도 앞 조건 그대로
         print(md)
         p = find_correction(work / "02_train" / "read" / "model.pkl", "read")
         assert p is not None
