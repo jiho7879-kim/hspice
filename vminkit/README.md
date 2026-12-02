@@ -54,6 +54,11 @@ pip install -r vminkit/requirements-py38.txt
 
 ## 0단계: 시뮬레이션 덱 생성
 
+Vop 당 덱 수는 설정 `doe.n_cond` 하나로 정한다 (기본 2000). 줄여도 조건은 항상 2000개 설계의 앞부분이라
+`n_cond: 1000` = 예전 덱 TT-1 ~ TT-1000 과 같은 조건이다 (`--limit 1000`, budget_curve 평가와 같음).
+그래서 이미 돌린 결과를 그대로 쓸 수 있고, 01_extract 는 conditions 표 밖의 덱(TT-1001~)을 자동으로 뺀다.
+학습·평가·corner 보정·GUI 에는 덱 수가 박혀 있지 않다.
+
 ```bash
 python vminkit/00_gen_decks.py --config vminkit/configs/my_node.json --preview   # 바뀌는 줄만 확인
 python vminkit/00_gen_decks.py --config vminkit/configs/my_node.json --limit 3   # Vop당 3개 스모크

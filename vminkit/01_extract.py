@@ -54,12 +54,20 @@ def extract_mode(cfg: Dict[str, Any], name: str, out_dir: Path,
 
     if not m["sim_dirs"]:
         raise SystemExit(f"[{name}] 설정에 sim_dirs 가 비어 있습니다 (시뮬레이션 결과 폴더)")
+    from core.conditions import load_conditions
+    _c, _ = load_conditions(cfg, name)
+    cond_index = None if _c is None else set(_c.index)
     jobs = []
     for d in m["sim_dirs"]:
         sdir = Path(d)
         if not sdir.is_dir():
             raise SystemExit(f"[{name}] sim_dir 가 없습니다: {sdir}")
         decks = sorted(sdir.glob(cfg["deck"]["pattern"]))
+        if cond_index is not None:   # conditions 표에 없는 덱(예: n_cond 를 줄이기 전의 덱)은 쓰지 않는다
+            n0 = len(decks)
+            decks = [p for p in decks if p.stem in cond_index]
+            if len(decks) < n0:
+                print(f"[{name}] {sdir}: conditions 표에 없는 덱 {n0 - len(decks)}개 제외 (n_cond 밖)")
         print(f"[{name}] {sdir}: 덱 {len(decks)}개")
         jobs += [(str(p), str(sdir), res, cfg["deck"]["vth_unit"], keep, floor)
                  for p in decks]
