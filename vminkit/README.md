@@ -269,7 +269,7 @@ FFG / SSG / FSG / SFG 의 위치는 corner 모델 Vtsat 와 TT Vtsat 의 차이�
 tr.in.tpl 의 vtsat1_pg · vtsat1_pd · vtsat1_pu 로 cn = (dPG + dPD)/2, sk = (dPG - dPD)/2, pu = d|PU| (TT 대비 mV, 양수 = 느림; 덱 정의 PG = cn + sk, PD = cn - sk 의 역).
 Fixed corner 모델로 25 °C 에서 한 번 뽑고 read·write 에 같이 쓴다 (cn·pu 축과 Global 개선 % 모두 25 °C Vt 기준). 설정은 `corners` 항목, Vtsat 템플릿은 경로만 적는다.
 GUI 는 corners.json 의 4점에 (1 - Global 개선 %) 를 곱해 Contour 에 box 로 그리고, 가장 나쁜 corner 의 Vmin 으로 판별한다.
-온도별 worst corner 가 필요하면 `--temp 125` / `--temp -40` 을 붙여 gen·extract 한다 (덱 `VTSAT_T125_*`, 출력 `00c_corners/T125/corners.json`). GUI 는 모델 온도와 같은 파일을 고르고, 없으면 25 °C 공통 파일을 쓴다.
+기본은 25 °C 하나만 뽑는다 (cn·pu 축, Contour, Global 개선 % 가 모두 25 °C 기준. signoff corner 의 실제 온도 효과는 00d_corner_mc 보정이 corner MC 실측으로 맞춘다). 온도별 corner 위치가 꼭 필요하면 설정 `corners.per_temperature: true` 로 두고 `--temp 125` / `--temp -40` 으로 gen·extract 한다 (출력 `00c_corners/T125/corners.json`).
 corners.json 이 있으면 `tools/budget_curve.py` 도 corner box 안의 hold-out 조건만 따로 오차를 잰다.
 
 ## Signoff corner 보정 (선택): 00d_corner_mc
@@ -287,6 +287,6 @@ signoff corner(FSG, SFG)를 실제 corner 모델(#CORNER#)로 local MC 해서, �
 - 덱: corner 2 × Vop 5 × local 조건 20 (1번 nominal + Sobol 19, lpu·l_com·l_sk·mpu·m_com·m_sk·WLUD). VTMSKEW = 0.
   기본 폴더 `work_dir/00d_corner_mc/<mode>/decks` (학습 sim_dirs 와 같으면 멈춘다). 설정 `corner_mc` 는 선택.
 - 보정: 논문 방식(Vop 별 잔차) 하나. 잔차가 local 조건에 따라 달라지면 그 차이까지 자동으로 반영한다 (고를 옵션 없음).
-  corner 위치는 mode 온도의 `00c_corners/T<온도>/corners.json` (없으면 25 °C 파일).
+  corner 위치는 `00c_corners/corners.json` (25 °C. `corners.per_temperature: true` 면 mode 온도 파일).
 - 적용: (cn, pu) 평면에서 TT = 0, corner = 1 로 가중 (TT→corner 직선 위에서는 거리에 비례, 옆으로 멀어지면 0).
   Global 개선 % 로 box 가 줄면 보정도 같은 비율로 준다. `fit_<mode>.md` 에 보정 전/후 corner Vmin 오차가 나온다.

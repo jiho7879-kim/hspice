@@ -41,9 +41,18 @@ class Step:
     sim_dirs: List[Path] = field(default_factory=list)   # 시뮬레이션 단계: 기다릴 폴더
 
 
+def per_temperature(cfg: Dict[str, Any]) -> bool:
+    """corners.per_temperature (기본 false): true 면 mode 온도(125 / -40 °C)에서도 Vtsat 를 뽑아 그 mode 에 쓴다.
+    기본은 25 °C 하나 (cn·pu 축, Contour, Global 개선 % 가 모두 25 °C 기준이고, signoff corner 의 실제 온도 효과는
+    00d_corner_mc 보정이 corner MC 실측으로 맞춘다)."""
+    return bool((cfg.get("corners") or {}).get("per_temperature", False))
+
+
 def corner_temps(cfg: Dict[str, Any]) -> List[Optional[float]]:
-    """Vtsat 를 뽑을 온도: 공통(설정 온도, 보통 25 °C) + mode 온도들."""
+    """Vtsat 를 뽑을 온도: 25 °C (corners.temperature_C) 하나. per_temperature 면 mode 온도들도."""
     out: List[Optional[float]] = [None]
+    if not per_temperature(cfg):
+        return out
     base = (cfg.get("corners") or {}).get("temperature_C", 25)
     for m in cfg["modes"].values():
         t = m.get("temperature_C")

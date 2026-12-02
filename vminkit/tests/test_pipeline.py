@@ -87,11 +87,12 @@ def main():
         plan = build_plan(conf, str(cp))
         labels = [s.label for s in plan]
         print(labels)
-        assert any("Vtsat" in x and "125" in x for x in labels) and labels[-1].endswith("signoff corner 보정")
+        assert labels[-1].endswith("signoff corner 보정")
+        assert not any("Vtsat" in x and "125" in x for x in labels)      # 기본은 25 °C 하나
         start.m_all(str(cp), conf)
         w = tmp / "work"
         for f in ["01_extract/dataset_read.csv", "02_train/read/model.pkl", "03_evaluate/read/eval.md",
-                  "00c_corners/corners.json", "00c_corners/T125/corners.json",
+                  "00c_corners/corners.json",
                   "00d_corner_mc/read/dataset_read.csv", "00d_corner_mc/read/correction.pkl"]:
             assert (w / f).exists(), f
         assert all(s.done() for s in build_plan(conf, str(cp)))
@@ -99,6 +100,10 @@ def main():
         n_sub = len((tmp / "sim" / ".vminkit_submitted").read_text().split())
         assert n_sub == 40 * 5, n_sub
         start.m_all(str(cp), conf)
+        assert not (w / "00c_corners" / "T125").exists()
+        # per_temperature 면 125 °C 도
+        conf["corners"]["per_temperature"] = True
+        assert any("Vtsat" in s.label and "125" in s.label for s in build_plan(conf, str(cp)))
     print("OK test_pipeline")
 
 
