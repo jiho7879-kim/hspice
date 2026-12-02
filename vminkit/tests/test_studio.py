@@ -361,14 +361,26 @@ def gui_smoke(found) -> None:
     win._redraw_map()
     assert abs(win.cv_map.fig.axes[0].get_xlim()[0] - 205) < 1e-6
     win.corner_sets.pop("*@125")
-    assert win.last["map_corner"][0] != "TT"
+    assert win.last["map_corner"][0] == "TT"   # Contour 는 기준(TT/Worst) 선택과 상관없음
+    assert win.mp_x.currentText() == "cn" and win.mp_x.itemText(win.mp_x.currentIndex()) == "NFET Vt shift"
     display_field_ok()
-    map_labels_match(win)                     # Worst 기준: box 숫자 = 그 점의 색
-    win.set_basis("tt")
-    win.run_map()
-    assert wait(lambda: not win.busy and win.last["map_corner"][0] == "TT")
-    map_labels_match(win)                     # TT 기준
-    win.set_basis("worst")
+    map_labels_match(win)                     # box 숫자 = 그 점의 색
+    n_box = len(win.cv_map.fig.axes[0].lines)
+    win.mp_box.setChecked(False)              # corner box 끄기
+    assert len(win.cv_map.fig.axes[0].lines) < n_box
+    win.mp_box.setChecked(True)
+    # CSV: Contour = 격자 전체 + Global corner 점
+    import tempfile
+    import pandas as pd
+    td = tempfile.mkdtemp()
+    win._save_csv = lambda title, name: os.path.join(td, name)
+    win.save_map()
+    df = pd.read_csv(os.path.join(td, "contour.csv"))
+    n = len(win.last["map"][1]) * len(win.last["map"][3])
+    assert (df["point"] == "grid").sum() == n, (len(df), n)
+    cor = df[df["point"].str.startswith("corner")]
+    assert set(cor["point"]) >= {"corner TT", "corner FSG", "corner SFG"} and "vmin_V" in df, cor
+    assert any(c.startswith("NFET Vt shift [cn]") for c in df.columns), list(df.columns)
     win.tabs.setCurrentIndex(1)               # 탭을 바꿔도 계산하지 않는다
     for _ in range(60):
         app.processEvents()
@@ -378,6 +390,16 @@ def gui_smoke(found) -> None:
     assert wait(lambda: not win.busy and win.last.get("sweep_basis", "TT") != "TT")
     win.set_basis("tt")
     assert win.basis == "tt"
+    win.save_sweep()
+    assert os.path.exists(os.path.join(td, "sweep.csv"))
+    win.run_sens()
+    assert wait(lambda: not win.busy and "sens" in win.last)
+    win.save_sens()
+    ds = pd.read_csv(os.path.join(td, "sensitivity.csv"))
+    assert "NFET Vt shift [cn] (mV)" in set(ds["축"]), set(ds["축"])
+    labels = [t.get_text() for t in win.cv_sens.fig.axes[0].get_yticklabels()]
+    assert "NFET Vt shift" in labels, labels
+    print("  CSV 내보내기 (단일축 / Contour 격자+corner / 민감도), 슬라이더 이름 OK")
     # 모델 파일이 바뀌면 (재학습) 자동으로 다시 불러온다: 바뀐 뒤 두 번 연속 같으면
     mp = win.engine.slots["read_all"].path
     old = win.engine.slots["read_all"]
