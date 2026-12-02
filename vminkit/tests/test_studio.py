@@ -487,7 +487,20 @@ def display_field_ok() -> None:
     inside = np.isfinite(V) & (V > 0.4) & (V < 0.8)
     Dn = D[::4, ::4]
     assert np.allclose(Dn[inside], V[inside], atol=1e-9)
-    print("  Contour 그림용 값 (NaN 메움, 범위 밖 누름, 격자값 유지) OK")
+    # 외삽 칸만 smoothing: 평면은 그대로, 범위 안 격자값 그대로, 외삽 칸 잔물결은 줄어듦
+    P = 0.6 + XX / 400.0 - YY / 600.0
+    assert np.abs(studio._smooth_linear(P, 1.0) - P).max() < 1e-12
+    xs2 = ys2 = np.linspace(-100, 100, 25)
+    X2, Y2 = np.meshgrid(xs2, ys2)
+    P2 = 0.6 + X2 / 400.0 - Y2 / 600.0
+    ex = (np.abs(X2) > 60) | (np.abs(Y2) > 60)
+    W2 = P2 + np.where(ex, 0.01 * np.sin(X2 / 7.0) * np.cos(Y2 / 9.0), 0.0)
+    D2 = studio._display_field(xs2, ys2, W2, (0.4, 0.8), extrap=ex)[2][::4, ::4]
+    ins = ~ex & (W2 > 0.4) & (W2 < 0.8)
+    assert np.allclose(D2[ins], W2[ins], atol=1e-12)
+    o = ex & (W2 > 0.45) & (W2 < 0.75)
+    assert np.abs(D2 - P2)[o].mean() < 0.7 * np.abs(W2 - P2)[o].mean()
+    print("  Contour 그림용 값 (NaN 메움, 범위 밖 누름, 격자값 유지, 외삽 칸만 smoothing) OK")
 
 
 def read_tables(path: str):
