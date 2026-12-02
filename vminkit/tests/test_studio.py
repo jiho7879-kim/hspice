@@ -362,6 +362,7 @@ def gui_smoke(found) -> None:
     assert abs(win.cv_map.fig.axes[0].get_xlim()[0] - 205) < 1e-6
     win.corner_sets.pop("*@125")
     assert win.last["map_corner"][0] != "TT"
+    display_field_ok()
     map_labels_match(win)                     # Worst 기준: box 숫자 = 그 점의 색
     win.set_basis("tt")
     win.run_map()
@@ -393,6 +394,22 @@ def gui_smoke(found) -> None:
     print("  모델 파일 바뀜 → 자동 다시 불러오기 OK")
     win.close()
     print("  화면: 5개 탭 그리기 OK")
+
+
+def display_field_ok() -> None:
+    """Contour 그림용 값: NaN 은 이웃으로 메우고, 범위 밖은 눌러서, 격자점 값(범위 안)은 그대로."""
+    import numpy as np
+    xs = ys = np.linspace(-100, 100, 9)
+    XX, YY = np.meshgrid(xs, ys)
+    V = 0.6 + XX / 400.0 + YY / 800.0          # 0.225 ~ 0.975 V
+    V[0, -1] = np.nan
+    V[1, -1] = 2.5                               # 큰 외삽값
+    fx, fy, D = studio._display_field(xs, ys, V, (0.4, 0.8))
+    assert np.isfinite(D).all() and D.max() <= 0.85 + 1e-12 and D.min() >= 0.35 - 1e-12
+    inside = np.isfinite(V) & (V > 0.4) & (V < 0.8)
+    Dn = D[::4, ::4]
+    assert np.allclose(Dn[inside], V[inside], atol=1e-9)
+    print("  Contour 그림용 값 (NaN 메움, 범위 밖 누름, 격자값 유지) OK")
 
 
 def map_labels_match(win, tol: float = 0.005) -> None:
