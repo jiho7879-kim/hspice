@@ -283,7 +283,12 @@ def main() -> None:
             cj2["corners"] = {k: dict(v, cn=v["cn"] + (dcn if k == "FSG" else 0.0)) for k, v in cj["corners"].items()}
             (cdir / sub).mkdir()
             (cdir / sub / "corners.json").write_text(json.dumps(cj2))
-        sets = {f"{x['mode']}@{x['temperature_C']}": x for x in map(load_corners, find_corners(found))}
+        # 기본: 예전 T125/, Tm40/ 가 있어도 25°C corners.json 하나만 (설정 corners.per_temperature 가 true 일 때만 온도별)
+        assert find_corners(found) == [cdir / "corners.json"]
+        from core.studio_engine import corners_per_temperature
+        assert corners_per_temperature(None) is False
+        sets = {f"{x['mode']}@{x['temperature_C']}": x
+                for x in map(load_corners, find_corners(found, per_temperature=True))}
         assert len(sets) == 3
         from core.studio_engine import pick_corner_set
         assert pick_corner_set(sets, "read", 125.0)["temperature_C"] == 125

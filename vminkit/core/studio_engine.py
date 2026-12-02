@@ -131,16 +131,34 @@ def tt_absolute(vt: Optional[Dict[str, float]]) -> Dict[str, float]:
     return out
 
 
-def find_corners(model_paths: Sequence[Path]) -> List[Path]:
-    """모델의 work_dir (…/<work>/02_train/<mode>/model.pkl 의 두 단계 위) 아래 corners.json 전부
-    (00c_corners 는 work_dir/00c_corners/<mode>/corners.json 에 mode 마다 하나씩 쓴다)."""
+def find_corners(model_paths: Sequence[Path], per_temperature: bool = False) -> List[Path]:
+    """모델의 work_dir (…/<work>/02_train/<mode>/model.pkl 의 두 단계 위) 의 corners.json.
+    기본(per_temperature=False): work_dir/00c_corners/corners.json (25°C) 하나만 — 예전에 뽑아 둔 T125/, Tm40/
+    파일이 있어도 쓰지 않는다 (signoff 온도 효과는 corner MC 보정이 맡음). 그 파일이 없으면 찾은 것 전부.
+    per_temperature=True (설정 corners.per_temperature): 아래의 corners.json 전부 → 모델 온도에 맞는 파일을 고름."""
     out: List[Path] = []
     for mp in model_paths:
         wd = Path(mp).parent.parent.parent
-        for h in sorted(glob.glob(str(wd / "**" / "corners.json"), recursive=True)):
+        main = wd / "00c_corners" / "corners.json"
+        if not per_temperature and main.is_file():
+            hits = [str(main)]
+        else:
+            hits = sorted(glob.glob(str(wd / "**" / "corners.json"), recursive=True))
+        for h in hits:
             if Path(h) not in out:
                 out.append(Path(h))
     return out
+
+
+def corners_per_temperature(config: Optional[str | Path]) -> bool:
+    """노드 설정의 corners.per_temperature (없거나 못 읽으면 False)."""
+    if not config:
+        return False
+    try:
+        cfg = json.loads(Path(config).expanduser().read_text(encoding="utf-8"))
+        return bool((cfg.get("corners") or {}).get("per_temperature", False))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def pick_corner_set(by_mode: Dict[str, Dict[str, Any]], mode: str,
