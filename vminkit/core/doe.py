@@ -41,6 +41,10 @@ DEFAULT_DOE: Dict[str, Any] = {
     # range 를 null 로 두면 모든 덱이 1.0 (VWL = Vop, 논문과 같은 덱).
     # one_fraction: 조건의 이 비율만큼은 정확히 1.0 (assist 없는 기준 데이터를 반드시 포함)
     "wl_ratio": {"range": [0.8, 1.0], "decimals": 3, "one_fraction": 0.2},
+    # 조건은 항상 n_design 개 설계(논문 2000)에서 앞 n_cond 개를 쓴다. 그래서 n_cond 를 2000 → 1000 으로
+    # 줄여도 앞 1000 개(TT-1 ~ TT-1000)는 2000 개일 때와 같은 조건이다 (= 00_gen_decks --limit 1000,
+    # budget_curve 가 평가한 덱과 같음). 이미 돌린 덱·결과를 그대로 쓸 수 있다.
+    "n_design": 2000,
 }
 WL_SEED_OFFSET = 200
 
@@ -102,10 +106,16 @@ def _quadrant_cnpu(n_total: int, weights, seed: int, method: str, r) -> np.ndarr
     return pts[:n_total]
 
 
+def design_size(doe: Dict[str, Any]) -> int:
+    """설계 크기: n_design(기본 2000)과 n_cond 중 큰 값."""
+    return max(int(doe["n_cond"]), int(doe.get("n_design") or 0))
+
+
 def generate_conditions(doe: Dict[str, Any], mode: str) -> np.ndarray:
     """(n_cond, 9) 조건 배열, 열 순서는 AXES. 같은 설정이면 항상 같은 결과."""
     r = doe["ranges"]
-    n = int(doe["n_cond"])
+    n_use = int(doe["n_cond"])
+    n = design_size(doe)
     seed = int(doe["seeds"][mode])
     method = doe["method"]
     qw = doe["quadrant_weights"].get(mode)
@@ -126,16 +136,17 @@ def generate_conditions(doe: Dict[str, Any], mode: str) -> np.ndarray:
     sk = span("sk", 0, 0)
     lpu, l_com, l_sk = span("loc", 1, 2), span("loc", 2, 2), span("l_sk", 3, 2)
     mpu, m_com, m_sk = span("mom", 4, 2), span("mom", 5, 2), span("m_sk", 6, 2)
-    return np.column_stack([cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk]).astype(float)
+    return np.column_stack([cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk]).astype(float)[:n_use]
 
 
 def generate_wl_ratio(doe: Dict[str, Any], mode: str) -> np.ndarray:
     """조건마다 VWL/VDDA 비율. 같은 조건이면 모든 Vop 에서 같은 비율."""
-    n = int(doe["n_cond"])
+    n_use = int(doe["n_cond"])
+    n = design_size(doe)
     w = doe.get("wl_ratio") or {}
     rng_ = w.get("range")
     if not rng_:
-        return np.ones(n)
+        return np.ones(n_use)
     lo, hi = float(rng_[0]), float(rng_[1])
     seed = int(doe["seeds"][mode]) + WL_SEED_OFFSET
     u = _unit(n, 1, seed, doe["method"])[:, 0]
@@ -147,7 +158,7 @@ def generate_wl_ratio(doe: Dict[str, Any], mode: str) -> np.ndarray:
     if k:
         idx = np.random.default_rng(seed + 1).choice(n, size=k, replace=False)
         out[idx] = 1.0
-    return out
+    return out[:n_use]
 
 
 def iter_decks(doe: Dict[str, Any], mode: str) -> Iterator[Dict[str, Any]]:

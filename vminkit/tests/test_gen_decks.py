@@ -31,7 +31,7 @@ def load(name, path):
 
 gen = load("gen_decks", ROOT / "00_gen_decks.py")
 extract = load("extract", ROOT / "01_extract.py")
-from core.doe import DEFAULT_DOE, generate_conditions, generate_wl_ratio  # noqa: E402
+from core.doe import DEFAULT_DOE, generate_conditions, generate_wl_ratio, iter_decks  # noqa: E402
 
 TEMPLATE = """* 6T SRAM {metric} MC  TT-1  {vop}V
 .temp '({temp}) +(0)'
@@ -68,6 +68,19 @@ def test_wl_one():
     print(f"  wl_ratio: 2000개 중 {n1}개가 정확히 1.0, 9D 는 영향 없음")
 
 
+def test_n_cond_prefix():
+    """n_cond 를 줄이면 2000 개 설계의 앞부분과 같아야 한다 (이미 돌린 덱 재사용, --limit 과 같음)."""
+    import copy
+    d = copy.deepcopy(DEFAULT_DOE); d["n_cond"] = 1000
+    for mode in ("read", "write"):
+        full, part = generate_conditions(DEFAULT_DOE, mode), generate_conditions(d, mode)
+        assert part.shape == (1000, 9) and np.array_equal(part, full[:1000]), mode
+        assert np.array_equal(generate_wl_ratio(d, mode), generate_wl_ratio(DEFAULT_DOE, mode)[:1000])
+    recs = list(iter_decks(d, "read"))
+    assert len(recs) == 1000 * 5 and max(r["deck_no"] for r in recs) == 1000
+    print("  n_cond 1000 = 2000 설계의 앞 1000 개 (9D + wl_ratio)")
+
+
 def test_roundtrip():
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
@@ -101,8 +114,13 @@ def test_roundtrip():
             body = "\n".join(f"{i + 1} {x:.6e} 125 1" for i, x in enumerate(s))
             d.with_suffix(".mt0").write_text("$DATA1\n.TITLE 'x'\nindex snmr temper alter#\n" + body + "\n")
 
+        # n_cond 를 줄이기 전에 돌려 둔 덱 (conditions 표에 없음) → 추출에서 빠져야 한다
+        stray = sim / "SNMR_TT-1999_0.6V.in"
+        stray.write_text(decks[0].read_text())
+        stray.with_suffix(".mt0").write_text(decks[0].with_suffix(".mt0").read_text())
         extract.main(["--config", str(cp)])
         ds = pd.read_csv(tmp / "work" / "01_extract" / "dataset_read.csv")
+        assert "SNMR_TT-1999_0.6V" not in set(ds["deck"])
         m = ds.merge(cond, left_on="deck", right_on=cond["deck_file"].str[:-3], suffixes=("", "_gen"))
         assert len(m) == 20, len(m)
         for c in ["cn", "sk", "pu", "lpu", "l_com", "l_sk", "mpu", "m_com", "m_sk", "wl_ratio", "vop"]:
@@ -184,8 +202,13 @@ def test_placeholder():
         for d in decks:
             d.write_text(d.read_text() + "".join(f".param VTSLSKEW_{dv}{i}=0\n"
                                                  for dv in ("PU", "PG", "PD") for i in (1, 2)))
+        # n_cond 를 줄이기 전에 돌려 둔 덱 (conditions 표에 없음) → 추출에서 빠져야 한다
+        stray = sim / "SNMR_TT-1999_0.6V.in"
+        stray.write_text(decks[0].read_text())
+        stray.with_suffix(".mt0").write_text(decks[0].with_suffix(".mt0").read_text())
         extract.main(["--config", str(cp)])
         ds = pd.read_csv(tmp / "work" / "01_extract" / "dataset_read.csv")
+        assert "SNMR_TT-1999_0.6V" not in set(ds["deck"])
         qi = pd.read_csv(tmp / "work" / "01_extract" / "qc_issues_read.csv")
         assert "deck_axes_differ_from_conditions" in set(qi["kind"]), qi["kind"].unique()
         m = ds.merge(cond, left_on="deck", right_on=cond["deck_file"].str[:-3], suffixes=("", "_gen"))
@@ -218,6 +241,7 @@ def test_placeholder():
 if __name__ == "__main__":
     test_paper_equivalence()
     test_wl_one()
+    test_n_cond_prefix()
     test_roundtrip()
     test_placeholder()
     print("OK test_gen_decks")
