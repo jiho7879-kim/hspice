@@ -405,12 +405,37 @@ def gui_smoke(found) -> None:
     td = tempfile.mkdtemp()
     win._save_csv = lambda title, name: os.path.join(td, name)
     win.save_map()
-    df = pd.read_csv(os.path.join(td, "contour.csv"))
+    tb = read_tables(os.path.join(td, "vmin_contour.csv"))
+    g = next(v for k, v in tb.items() if k.startswith("격자 Vmin"))
     n = len(win.last["map"][1]) * len(win.last["map"][3])
-    assert (df["point"] == "grid").sum() == n, (len(df), n)
-    cor = df[df["point"].str.startswith("corner")]
-    assert set(cor["point"]) >= {"corner TT", "corner FSG", "corner SFG"} and "vmin_V" in df, cor
-    assert any(c.startswith("NFET Vt shift [cn]") for c in df.columns), list(df.columns)
+    assert len(g) == n and "Vmin (Read / Write max) (V)" in g, (len(g), n, list(g.columns))
+    assert any(c.startswith("NFET Vt shift [cn]") for c in g.columns), list(g.columns)
+    cor = next(v for k, v in tb.items() if k.startswith("Global corner"))
+    assert set(cor["Corner"]) >= {"TT", "FSG", "SFG"}, cor
+    # Vmin 열: 계산값은 그대로, 비어 있는(fail) 칸만 외삽 추정값으로
+    from core.studio_engine import extended_vmin
+    import numpy as np
+    vb_ = win.engine.vop_bounds()
+    r0 = win.last["map"][4]["read_all"]
+    col = pd.to_numeric(g["Read · SNMR Vmin (V)"], errors="coerce").to_numpy()
+    ok = np.isfinite(r0.vmin) & ~r0.censored
+    assert np.allclose(col[ok], np.round(r0.vmin[ok], 4), atol=1e-9)
+    assert np.allclose(col[r0.censored], vb_[0])
+    emp = np.isnan(r0.vmin) & ~r0.censored
+    ex = extended_vmin(r0, vb_)[emp]
+    assert np.allclose(col[emp][np.isfinite(ex)], np.round(ex[np.isfinite(ex)], 4), atol=1e-9)
+    # corner 표 값 = 화면 corner 표 값
+    cr = win.last["map_corner"][1]
+    i = cr["names"].index("FSG")
+    v = cor.set_index("Corner").loc["FSG", "Read · SNMR Vmin (V)"]
+    assert abs(float(v) - cr["vmin"]["read_all"][i]) < 1e-4, (v, cr["vmin"]["read_all"][i])
+    assert "조건" in tb
+    assert win.mp_result.isHidden()           # Contour 그림 위 설명 없음
+    # 현재 조건 Vmin CSV
+    win.save_point()
+    tp = read_tables(os.path.join(td, "vmin_point.csv"))
+    assert {"조건", "Vmin", "Global corner Vmin (V)"} <= set(tp), list(tp)
+    assert len(tp["Global corner Vmin (V)"]) == 3 and "Worst" in tp["Global corner Vmin (V)"]
     win.tabs.setCurrentIndex(1)               # 탭을 바꿔도 계산하지 않는다
     for _ in range(60):
         app.processEvents()
@@ -421,7 +446,8 @@ def gui_smoke(found) -> None:
     win.set_basis("tt")
     assert win.basis == "tt"
     win.save_sweep()
-    assert os.path.exists(os.path.join(td, "sweep.csv"))
+    tw = read_tables(os.path.join(td, "vmin_sweep.csv"))
+    assert len(tw["Vmin"]) == len(win.last["sweep"][1]) and "Vmin (Read / Write max) (V)" in tw["Vmin"]
     win.run_sens()
     assert wait(lambda: not win.busy and "sens" in win.last)
     win.save_sens()
@@ -462,6 +488,17 @@ def display_field_ok() -> None:
     Dn = D[::4, ::4]
     assert np.allclose(Dn[inside], V[inside], atol=1e-9)
     print("  Contour 그림용 값 (NaN 메움, 범위 밖 누름, 격자값 유지) OK")
+
+
+def read_tables(path: str):
+    """_write_tables 로 쓴 CSV → {표 제목: DataFrame}."""
+    import io
+    import pandas as pd
+    out = {}
+    for blk in open(path, encoding="utf-8-sig").read().strip().split("\n\n"):
+        title, body = blk.split("\n", 1)
+        out[title.strip().strip('"')] = pd.read_csv(io.StringIO(body))
+    return out
 
 
 def map_labels_match(win, tol: float = 0.005) -> None:

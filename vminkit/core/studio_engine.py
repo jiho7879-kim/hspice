@@ -892,14 +892,17 @@ class Engine:
         → {"names": [TT, FFG, ...], "vmin": {model: array(len(names))}, "chip": array, "worst": name}."""
         names: List[str] = ["TT"]
         per: Dict[str, Dict[str, float]] = {}
+        per_x: Dict[str, Dict[str, float]] = {}       # Vop 범위 밖도 연장 추정한 값 (CSV 용)
         vb = self.vop_bounds()
         ax = list(cond.keys())
         for nm, s in self.slots.items():
             cs = corners_for(by_mode, s.mode, s.temperature) or {}
             pts = self.corner_points(cond, cs, improve_pct)
             conds = np.array([[c[a] for a in ax] for _, c in pts])
-            v = _effective(self.vmin_batch(s, conds, ax, z_target, vops=self.vop_grid()), vb)
+            rr = self.vmin_batch(s, conds, ax, z_target, vops=self.vop_grid())
+            v = _effective(rr, vb)
             per[nm] = {p[0]: float(x) for p, x in zip(pts, v)}
+            per_x[nm] = {p[0]: float(x) for p, x in zip(pts, extended_vmin(rr, vb))}
             names += [p[0] for p in pts if p[0] not in names]
         vmin = {nm: np.array([d.get(c, np.nan) for c in names]) for nm, d in per.items()}
         V = np.vstack(list(vmin.values()))
@@ -917,8 +920,12 @@ class Engine:
             else:
                 vv = {c: (np.inf if np.isnan(v) else v) for c, v in per[nm].items()}
                 worst_of[nm] = max(vv, key=vv.get)
+        ext = {nm: np.array([d.get(c, np.nan) for c in names]) for nm, d in per_x.items()}
+        X = np.vstack(list(ext.values()))
+        chip_ext = np.where(P, np.where(np.isnan(X), np.inf, X), -np.inf).max(axis=0)
+        chip_ext[((np.isnan(X) & P).any(axis=0)) | ~np.isfinite(chip_ext)] = np.nan
         return {"names": names, "vmin": vmin, "chip": chip, "worst": names[int(np.argmax(cc))],
-                "worst_of": worst_of}
+                "worst_of": worst_of, "ext": ext, "chip_ext": chip_ext}
 
 
 def _effective(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
