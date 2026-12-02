@@ -129,6 +129,21 @@ def main() -> None:
         assert np.allclose(chip, np.fmax(rd, wr), equal_nan=False)
         assert crossings(np.array([0.0, 1.0]), np.array([0.0, 2.0]), 1.0) == [0.5]
 
+        # margin: cn 을 +up 만큼 옮기면 Vmin(max) 이 목표 Vmin 에 닿는다 (단일축 계산과 1 mV 안)
+        from core.studio_engine import extended_vmin
+        tgt = 0.55
+        mg = eng.margin(cond, Z, tgt)
+        for side, sg in (("up", 1.0), ("dn", -1.0)):
+            d = mg["cn"][side]
+            assert np.isfinite(d) and d > 0, mg["cn"]
+            x = cond["cn"] + sg * d
+            r = eng.sweep(cond, "cn", np.array([x]), Z)
+            v = max(float(extended_vmin(rr, eng.vop_bounds())[0]) for rr in r.values())
+            assert abs(v - tgt) < 1e-3, (side, d, v)
+        tor = eng.sensitivity(cond, Z, {"cn": (cond["cn"] - 10, cond["cn"] + 10)})
+        assert all(list(d) == ["cn"] for d in tor.values())
+        print(f"  margin: cn  −{mg['cn']['dn']:.1f} / +{mg['cn']['up']:.1f} mV 에서 Vmin {tgt} V OK")
+
         # Contour 용 연장 Vmin: Vop 범위 안은 vmin 과 같고, 범위 밖도 (기울기가 양이면) 값이 있고 끊김 없이 이어진다
         ax0 = list(cond)
         Cx = np.array([[cond[a] for a in ax0]] * 81)
@@ -309,7 +324,7 @@ def gui_smoke(found) -> None:
     assert wait(lambda: not win.busy and win.rows)
     assert win.kpi["read_all"]["val"].text().endswith("V")
     assert list(win.corner_sets) == ["*@25"], win.corner_sets   # 00c_corners/corners.json 자동으로
-    assert win.corner_table.rowCount() == 2 and win.corner_table.columnCount() == 6
+    assert win.corner_table.rowCount() == 3 and win.corner_table.columnCount() == 7
     before = win.kpi["read_all"]["val"].text()
     win.rows["cn"].set_value(50)              # 슬라이더만 움직이면 계산하지 않는다
     for _ in range(30):

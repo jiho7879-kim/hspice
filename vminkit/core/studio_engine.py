@@ -746,14 +746,18 @@ class Engine:
                 out[nm] = self.vmin_batch(self.slots[nm], conds, ax, z_target, progress=pr)
         return out
 
-    def sensitivity(self, cond: Dict[str, float], z_target: float) -> Dict[str, Dict[str, Tuple[float, float, float]]]:
-        """축마다 학습 범위 하한/상한으로 옮겼을 때 Vmin: {model: {axis: (base, at_lo, at_hi)}}."""
+    def sensitivity(self, cond: Dict[str, float], z_target: float,
+                    swing: Optional[Dict[str, Tuple[float, float]]] = None) -> Dict[str, Dict[str, Tuple[float, float, float]]]:
+        """Tornado: 축마다 swing (하한, 상한) 값으로 옮겼을 때 Vmin: {model: {axis: (base, at_lo, at_hi)}}.
+        swing 을 안 주면 학습 범위 하한 / 상한. swing 에 없는 축은 뺀다."""
         ax = list(cond.keys())
         base = np.array([cond[a] for a in ax], float)
         rows = [base]
         keys: List[Tuple[str, int]] = []
         for a in ax:
-            lo, hi = self.axis_range(a)
+            if swing is not None and a not in swing:
+                continue
+            lo, hi = swing[a] if swing is not None else self.axis_range(a)
             for side, v in ((0, lo), (1, hi)):
                 r = base.copy()
                 r[ax.index(a)] = v
@@ -768,6 +772,51 @@ class Engine:
             for (a, side), val in zip(keys, v[1:]):
                 d.setdefault(a, [float(v[0]), math.nan, math.nan])[1 + side] = float(val)
             out[nm] = {a: (t[0], t[1], t[2]) for a, t in d.items() if self.applies(s, a)}
+        return out
+
+    def margin(self, cond: Dict[str, float], z_target: float, vmin_target: float, n: int = 161,
+               widen: float = 0.5) -> Dict[str, Dict[str, Any]]:
+        """축마다 한 축만 움직여 Vmin(모드 중 큰 값)이 목표 Vmin 에 닿을 때까지 남은 여유.
+        탐색 범위 = 학습 범위를 양쪽으로 widen 배 넓힌 곳 (넓힌 부분은 외삽).
+        → {axis: {"now", "vmin_now", "dn", "up", "dn_ext", "up_ext", "dn_by", "up_by"}}
+        dn / up: 현재값에서 아래 / 위로 몇 (축 단위) 움직이면 목표 Vmin 에 닿는지. 범위 안에서 안 닿으면 NaN,
+        이미 넘으면 0. *_ext: 닿는 점이 학습 범위 밖. *_by: 그때 Vmin 을 결정한 모델."""
+        ax = list(cond.keys())
+        base = np.array([cond[a] for a in ax], float)
+        vb = self.vop_bounds()
+        names = list(self.slots)
+        out: Dict[str, Dict[str, Any]] = {}
+        for a in ax:
+            if not any(self.applies(s, a) for s in self.slots.values()):
+                continue
+            lo, hi = self.axis_range(a)
+            w = (hi - lo) * widen
+            xs = np.union1d(np.linspace(lo - w, hi + w, n), [cond[a]])
+            conds = np.tile(base, (len(xs), 1))
+            conds[:, ax.index(a)] = xs
+            V = np.vstack([extended_vmin(self.vmin_batch(self.slots[m], conds, ax, z_target), vb) for m in names])
+            Vi = np.where(np.isnan(V), np.inf, V)
+            chip = Vi.max(axis=0)
+            by = Vi.argmax(axis=0)
+            i0 = int(np.searchsorted(xs, cond[a]))
+            d: Dict[str, Any] = {"now": float(cond[a]), "vmin_now": float(chip[i0]) if np.isfinite(chip[i0]) else math.nan}
+            for side, idx in (("up", range(i0 + 1, len(xs))), ("dn", range(i0 - 1, -1, -1))):
+                dist, who, ext = math.nan, "", False
+                if chip[i0] >= vmin_target:
+                    dist, who = 0.0, names[by[i0]]
+                else:
+                    prev = i0
+                    for j in idx:
+                        if chip[j] >= vmin_target:
+                            v0, v1 = chip[prev], chip[j]
+                            f = 1.0 if not np.isfinite(v1) else (vmin_target - v0) / max(v1 - v0, 1e-12)
+                            xc = xs[prev] + f * (xs[j] - xs[prev])
+                            dist, who = abs(xc - cond[a]), names[by[j]]
+                            ext = not (lo - 1e-9 <= xc <= hi + 1e-9)
+                            break
+                        prev = j
+                d[side], d[side + "_by"], d[side + "_ext"] = dist, who, ext
+            out[a] = d
         return out
 
     # -- Global corner --------------------------------------------------------------

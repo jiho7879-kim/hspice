@@ -1369,51 +1369,55 @@ if _QT:
             self.last["corner"] = r
             names = list(self.engine.slots)
             t = self.corner_table
-            # 가로 = corner, 세로 = 모드: 모드마다 자기 온도의 corner 파일로 계산 (chip 줄은 온도가 섞여 뺌)
+            # 가로 = TT + corner + Worst, 세로 = 모드 (+ Vmin = read / write 중 큰 값). 모드마다 자기 온도의 corner 파일.
             from core.studio_engine import pick_corner_set
+            vfmt = lambda v: ("fail" if not np.isfinite(v) else (f"≤{vlo:.2f}" if v <= vlo + 1e-9 else f"{v:.3f}"))
             rows = []
+            wv = []
             for n in names:
                 sl = self.engine.slots[n]
                 cs = pick_corner_set(self.corner_sets, sl.mode, sl.temperature) or {}
                 t_c = cs.get("temperature_C")
-                rows.append((sl.title + (f"   (corner {t_c:g}°C)" if t_c is not None else ""), r["vmin"][n], n))
-            heads = [""] + [c + ("  (왼쪽 조건)" if c == "TT" else "") for c in r["names"]]
+                wc = r["worst_of"][n]
+                w = r["vmin"][n][r["names"].index(wc)]
+                wv.append(np.inf if np.isnan(w) else w)
+                rows.append((sl.title + (f"  {t_c:g}°C" if t_c is not None else ""), list(r["vmin"][n]),
+                             (wc, w), r["names"].index(wc)))
+            if len(names) > 1:
+                chip_w = max(wv)
+                rows.append(("Vmin  (Read / Write max)", list(r["chip"]),
+                             ("", chip_w if np.isfinite(chip_w) else np.nan), None))
+            heads = ["", *r["names"], "Worst"]
             t.setColumnCount(len(heads))
             t.setRowCount(len(rows))
             t.setHorizontalHeaderLabels(heads)
-
-            def txt(v):
-                if not np.isfinite(v):
-                    return f"> {vhi:g} V"
-                return f"≤ {vlo:g} V" if v <= vlo + 1e-9 else f"{v:.3f} V"
-            for i, (lab, vals, n) in enumerate(rows):
-                mj = r["names"].index(r["worst_of"][n])
-                for j, tx in enumerate([lab] + [txt(v) for v in vals]):
+            for i, (lab, vals, (wc, w), mj) in enumerate(rows):
+                last = i == len(rows) - 1 and len(names) > 1
+                cells = [lab] + [vfmt(v) for v in vals] + [(f"{wc}  " if wc else "") + vfmt(w)]
+                for j, tx in enumerate(cells):
                     it = QW.QTableWidgetItem(tx)
-                    it.setTextAlignment(int((Qt.AlignmentFlag.AlignLeft if j == 0 else Qt.AlignmentFlag.AlignRight)
+                    it.setTextAlignment(int((Qt.AlignmentFlag.AlignLeft if j == 0 else Qt.AlignmentFlag.AlignCenter)
                                             | Qt.AlignmentFlag.AlignVCenter))
-                    if j - 1 == mj:                     # 그 모드의 worst corner (read FSG, write SFG)
-                        it.setBackground(QtGui.QColor(C["warn_soft"]))
+                    f = it.font()
+                    if (mj is not None and j - 1 == mj) or j == len(cells) - 1:   # 지정 worst corner / Worst 열
                         it.setForeground(QtGui.QColor(C["warn"]))
-                        f = it.font()
                         f.setBold(True)
-                        it.setFont(f)
+                    if j == len(cells) - 1:
+                        it.setBackground(QtGui.QColor(C["warn_soft"]))
+                    if last:
+                        f.setBold(True)
+                    it.setFont(f)
                     t.setItem(i, j, it)
-            t.resizeColumnsToContents()
+            hd = t.horizontalHeader()
+            hd.setStretchLastSection(False)
+            hd.setSectionResizeMode(0, QW.QHeaderView.ResizeMode.ResizeToContents)
+            for j in range(1, len(heads)):
+                hd.setSectionResizeMode(j, QW.QHeaderView.ResizeMode.Stretch)   # 값 칸은 모두 같은 폭
             t.resizeRowsToContents()
-            t.horizontalHeader().setStretchLastSection(True)
-            hh = max(t.horizontalHeader().height(), t.horizontalHeader().sizeHint().height())
+            hh = max(hd.height(), hd.sizeHint().height())
             t.setFixedHeight(hh + t.verticalHeader().length() + 2 * t.frameWidth() + 4)
-            parts, wv = [], []
-            for n in names:
-                c = r["worst_of"][n]
-                v = r["vmin"][n][r["names"].index(c)]
-                wv.append(np.inf if np.isnan(v) else v)
-                parts.append(f"{self.engine.slots[n].title} {c} {txt(v)}")
-            chip = max(wv) if wv else np.nan
-            self.corner_head.setText("Global corner 별 Vmin   ·   worst: " + ",  ".join(parts)
-                                     + (f"   →  Vmin {txt(chip if np.isfinite(chip) else np.nan)}" if len(names) > 1 else "")
-                                     + f"   (Global 개선 {_fmt(self.improve, 2)} %)")
+            self.corner_head.setText(f"Global corner Vmin (V)   ·   Global 개선 {_fmt(self.improve, 2)} %   ·   "
+                                     f"Worst = Read FSG / Write SFG")
             return r
 
         def _pred_points(self, cond: Dict[str, float], cr: Optional[Dict[str, Any]]) -> Dict[str, tuple]:
@@ -2007,31 +2011,86 @@ if _QT:
 
         # ---- 민감도 ----
         def _build_sens(self, lay) -> None:
-            card, cl = _card((14, 12, 14, 8))
-            row = self._bar("축별 민감도", "한 축만 학습 범위 하한 / 상한으로 옮겼을 때 Vmin 변화 (나머지 축은 왼쪽 값). "
-                                         "막대가 길수록 Vmin 을 크게 움직이는 축.")
+            card, row = self._controls()
+            self.sens_swing = QW.QComboBox()
+            self.sens_swing.addItems(["학습 범위", "Global corner 범위"])
+            self.sens_swing.setToolTip("Tornado 에서 각 축을 흔드는 폭.\n학습 범위: 하한 ~ 상한\n"
+                                       "Global corner 범위: 현재값 ± corner offset 최대 (Vt 축만)")
+            self.sens_target = QW.QLineEdit(_fmt(round(sum(self.engine.vop_bounds()) / 2, 2), 3))
+            self.sens_target.setAlignment(Qt.AlignmentFlag.AlignRight)
+            self.sens_target.returnPressed.connect(self.run_sens)
+            self._field(row, "Tornado 폭", self.sens_swing, 150)
+            self._field(row, "목표 Vmin (V)", self.sens_target, 66)
             row.addWidget(_btn("계산", self.run_sens, "accent"))
+            row.addStretch(1)
             row.addWidget(_btn("CSV", self.save_sens, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sens.fig, "sensitivity"), "small"))
-            cl.addLayout(row)
-            self.sens_note = _lab("[계산] 을 누르면 왼쪽 조건에서 축별 민감도를 계산합니다.", "muted", wrap=True)
+            lay.addWidget(card)
+            card, cl = _card((14, 10, 14, 8))
+            self.sens_note = _lab("[계산] → Tornado (ΔVmin) + 축별 margin (목표 Vmin 까지 여유).", "muted", wrap=True)
             cl.addWidget(self.sens_note)
-            self.cv_sens = Canvas((10, 4.6))
-            cl.addWidget(self.cv_sens, 1)
+            split = QW.QHBoxLayout()
+            self.cv_sens = Canvas((7, 4.6))
+            split.addWidget(self.cv_sens, 3)
+            side = QW.QVBoxLayout()
+            side.setSpacing(4)
+            self.margin_head = _lab("Margin", "bold")
+            side.addWidget(self.margin_head)
+            self.margin_table = QW.QTableWidget()
+            self.margin_table.verticalHeader().setVisible(False)
+            self.margin_table.setEditTriggers(QW.QAbstractItemView.EditTrigger.NoEditTriggers)
+            self.margin_table.setShowGrid(False)
+            self.margin_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.margin_table.setSelectionMode(QW.QAbstractItemView.SelectionMode.NoSelection)
+            side.addWidget(self.margin_table, 1)
+            side.addWidget(_lab("Vmin(Read / Write max) 이 목표에 닿기까지 한 축만 움직일 수 있는 양. "
+                                "* = 학습 범위 밖 (외삽)", "subtle", wrap=True))
+            split.addLayout(side, 2)
+            cl.addLayout(split, 1)
             lay.addWidget(card, 1)
+
+        def _sens_swing(self, cond: Dict[str, float]) -> Optional[Dict[str, Tuple[float, float]]]:
+            """Tornado 폭: None = 학습 범위. Global corner 범위 = 현재값 ± (corner offset 절대값 최대 × (1-개선%))."""
+            if self.sens_swing.currentIndex() != 1 or not self.corner_sets:
+                return None
+            k = max(0.0, 1.0 - self.improve / 100.0)
+            amp: Dict[str, float] = {}
+            for d in self.corner_sets.values():
+                for off in d["corners"].values():
+                    for a, v in off.items():
+                        if a in cond:
+                            amp[a] = max(amp.get(a, 0.0), abs(k * v))
+            return {a: (cond[a] - w, cond[a] + w) for a, w in amp.items() if w > 0}
 
         def run_sens(self) -> None:
             cond, z_t = self.cond(), self.z_target()
-            self._run("민감도", lambda p: self.engine.sensitivity(cond, z_t), self._draw_sens)
+            try:
+                tgt = float(self.sens_target.text())
+            except ValueError:
+                self.set_status("목표 Vmin 을 확인하세요", "bad")
+                return
+            if self.sens_swing.currentIndex() == 1 and not self.corner_sets:
+                self.set_status("corners.json 이 없어 학습 범위로 계산합니다", "warn")
+            swing = self._sens_swing(cond)
+            label = "Global corner 범위" if swing is not None else "학습 범위"
 
-        def _draw_sens(self, res) -> None:
+            def work(p):
+                return {"tornado": self.engine.sensitivity(cond, z_t, swing), "margin":
+                        self.engine.margin(cond, z_t, tgt), "target": tgt, "swing": label}
+            self._run("민감도", work, self._draw_sens)
+
+        def _draw_sens(self, out) -> None:
             import numpy as np
             from core.studio_engine import axis_label
             from matplotlib.colors import to_rgba
             self.dirty["sens"] = False
-            self.last["sens"] = res
-            self.sens_note.setText("한 축만 움직였을 때 Vmin 변화 (왼쪽 조건 기준, TT).")
+            self.last["sens"] = out["tornado"]
+            self.last["sens_all"] = out
+            res = out["tornado"]
+            self.sens_note.setText(f"Tornado: 한 축만 {out['swing']} 양 끝으로 → ΔVmin (TT, 나머지 축 = 왼쪽 값).   "
+                                   f"Margin: 목표 Vmin {out['target']:.3f} V 까지 여유.")
             self.sens_note.setStyleSheet("")
+            self._fill_margin(out["margin"], out["target"])
             vb = self.engine.vop_bounds()
             fig = self.cv_sens.fig
             fig.clear()
@@ -2068,6 +2127,50 @@ if _QT:
                 ax.grid(axis="y", visible=False)
                 ax.legend(loc="lower right")
             self.cv_sens.draw()
+
+        def _fill_margin(self, mg: Dict[str, Dict[str, Any]], tgt: float) -> None:
+            """축별 margin 표: 여유가 작은 축부터."""
+            import numpy as np
+            from core.studio_engine import axis_label, axis_unit
+            t = self.margin_table
+            cols = ["축", "현재", "− 방향", "+ 방향", "결정"]
+            t.setColumnCount(len(cols))
+            t.setHorizontalHeaderLabels(cols)
+
+            def key(item):
+                d = item[1]
+                v = [x for x in (d["dn"], d["up"]) if np.isfinite(x)]
+                return min(v) / max(1e-9, (lambda r: r[1] - r[0])(self.engine.axis_range(item[0]))) if v else 9e9
+            items = sorted(mg.items(), key=key)
+            t.setRowCount(len(items))
+            vmin_now = next(iter(mg.values()))["vmin_now"] if mg else float("nan")
+            self.margin_head.setText(f"Margin  ·  목표 {tgt:.3f} V  ·  현재 Vmin "
+                                     + (f"{vmin_now:.3f} V" if np.isfinite(vmin_now) else "fail"))
+            for r, (a, d) in enumerate(items):
+                u = axis_unit(a)
+                nd = 1 if u in ("mV", "%") else 3
+
+                def txt(v, ext):
+                    if not np.isfinite(v):
+                        return "> 범위"
+                    if v == 0.0:
+                        return "fail (현재)"
+                    return f"{v:.{nd}f}{' ' + u if u else ''}" + (" *" if ext else "")
+                who = {d["dn_by"], d["up_by"]} - {""}
+                vals = [axis_label(a), _fmt(d["now"], nd), txt(d["dn"], d["dn_ext"]), txt(d["up"], d["up_ext"]),
+                        ", ".join(self.engine.slots[w].mode for w in sorted(who) if w in self.engine.slots)]
+                for c, v in enumerate(vals):
+                    it = QW.QTableWidgetItem(v)
+                    if c in (1, 2, 3):
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    if c in (2, 3) and (v.startswith("fail") or (r == 0 and v not in ("> 범위",))):
+                        it.setForeground(QtGui.QColor(C["bad"] if v.startswith("fail") else C["warn"]))
+                    t.setItem(r, c, it)
+            hd = t.horizontalHeader()
+            hd.setStretchLastSection(False)
+            hd.setSectionResizeMode(0, QW.QHeaderView.ResizeMode.ResizeToContents)
+            for j in range(1, len(cols)):
+                hd.setSectionResizeMode(j, QW.QHeaderView.ResizeMode.Stretch)
 
         # ---- 일괄 예측 ----
         def _build_batch(self, lay) -> None:
@@ -2590,20 +2693,27 @@ if _QT:
             self.set_status(f"저장: {p}  (격자 {len(xs)}×{len(ys)} + corner {len(df) - len(g)} 점)", "ok")
 
         def save_sens(self) -> None:
-            if "sens" not in self.last:
+            """민감도 CSV: tornado (축 양 끝 Vmin) + margin (목표 Vmin 까지 여유)."""
+            if "sens_all" not in self.last:
                 return
             p = self._save_csv("민감도 CSV", "sensitivity.csv")
             if not p:
                 return
             import pandas as pd
+            out = self.last["sens_all"]
+            cond = self.cond()
             rows = []
-            for n, d in self.last["sens"].items():
+            for n, d in out["tornado"].items():
                 for a, (b, lo, hi) in d.items():
-                    alo, ahi = self.engine.axis_range(a)
-                    rows.append({"model": n, "축": self._csv_axis(a), "now": self.cond().get(a),
-                                 "axis_min": alo, "axis_max": ahi, "vmin_now_V": b,
-                                 "vmin_at_min_V": lo, "vmin_at_max_V": hi,
+                    rows.append({"section": "tornado", "model": n, "축": self._csv_axis(a), "now": cond.get(a),
+                                 "swing": out["swing"], "vmin_now_V": b, "vmin_at_min_V": lo, "vmin_at_max_V": hi,
                                  "dVmin_at_min_mV": (lo - b) * 1e3, "dVmin_at_max_mV": (hi - b) * 1e3})
+            for a, d in out["margin"].items():
+                rows.append({"section": "margin", "model": "Vmin (max)", "축": self._csv_axis(a), "now": d["now"],
+                             "target_vmin_V": out["target"], "vmin_now_V": d["vmin_now"],
+                             "margin_minus": d["dn"], "margin_plus": d["up"],
+                             "minus_extrapolated": d["dn_ext"], "plus_extrapolated": d["up_ext"],
+                             "minus_by": d["dn_by"], "plus_by": d["up_by"]})
             pd.DataFrame(rows).to_csv(p, index=False, float_format="%.6g")
             self.set_status(f"저장: {p}", "ok")
 
