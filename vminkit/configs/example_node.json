@@ -203,7 +203,7 @@
       "FSG",
       "SFG"
     ],
-    "n_points": 20,
+    "n_points": 10,
     "seed": 2031,
     "deck_out_dir": {
       "read": "/path/to/read_corner_mc",

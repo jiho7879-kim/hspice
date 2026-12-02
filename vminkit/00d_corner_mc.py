@@ -16,9 +16,9 @@
 덱 (gen)
   - mode 의 include + template 그대로, #CORNER# 만 corner 모델 (corners.corner_values, 기본 소문자)
   - VTMSKEW = 0 (global 은 corner 모델이 맡음), local 은 학습 덱처럼 MC
-  - local 조건 n_points 개 (기본 20): 1번 = nominal (local 1, skew 0, mobility 1, WLUD 1.0),
+  - local 조건 n_points 개 (기본 10): 1번 = nominal (local 1, skew 0, mobility 1, WLUD 1.0),
     나머지는 Sobol 로 lpu, l_com, l_sk, mpu, m_com, m_sk, wl_ratio (doe.ranges 안)
-  - 같은 local 조건을 모든 corner·Vop 에 쓴다. corner 2 x Vop 5 x 20 = mode 당 200 덱
+  - 같은 local 조건을 모든 corner·Vop 에 쓴다. corner 2 x Vop 5 x 10 = mode 당 100 덱 (fit 리포트의 "local 조건 수를 줄인다면" 표로 조정)
   - 이름: {metric}_{CORNER}-{번호}_{vop}V.in  (예: SNMR_FSG-7_0.6V.in)
   - 기본 폴더: work_dir/00d_corner_mc/<mode>/decks. 학습 덱 폴더(sim_dirs)와 섞지 말 것
     (섞으면 01_extract 가 학습 데이터로 읽는다).
@@ -36,7 +36,7 @@
 설정 (선택, 없으면 기본값):
   "corner_mc": {
     "corners": ["FSG", "SFG"],               또는 {"read": [...], "write": [...]}
-    "n_points": 20,
+    "n_points": 10,
     "seed": 2031,
     "deck_out_dir": {"read": "/path/a", "write": "/path/b"},   (기본 work_dir/00d_corner_mc/<mode>/decks)
     "sim_dirs": {"read": ["/path/a"], "write": ["/path/b"]},   (기본 deck_out_dir)
@@ -102,7 +102,7 @@ def _mcfg(cfg: Dict[str, Any], mode: str) -> Dict[str, Any]:
         sims = [sims]
     cvals = dict((cfg.get("corners") or {}).get("corner_values") or {})
     cvals.update(c.get("corner_values") or {})
-    return {"corners": list(cs), "n_points": int(c.get("n_points", 20)), "seed": int(c.get("seed", 2031)),
+    return {"corners": list(cs), "n_points": int(c.get("n_points", 10)), "seed": int(c.get("seed", 2031)),
             "deck_out_dir": out_dir, "sim_dirs": [Path(s) for s in sims], "base": base,
             "corner_values": cvals, "width": float(c.get("width", cc.DEFAULT_WIDTH))}
 
@@ -312,7 +312,7 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
     z = float(meta.get("z_target", cfg["z_target"]))
     vops = np.array(sorted(df["vop"].unique()), float)
 
-    residuals, models, report = [], [], []
+    residuals, models, report, curve = [], [], [], []
     for corner in [c for c in mc["corners"] if c in set(df["corner"])]:
         if corner not in offsets:
             raise SystemExit(f"{cj} 에 {corner} 가 없습니다")
@@ -359,6 +359,7 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
                            z, vops)
             report.append({"corner": corner, "point": pt, "vmin_true": vm_true, "vmin_raw": vm_raw,
                            "vmin_fixed": vm_fix, "vmin_loo": vm_loo})
+        curve += point_curve(corner, d, res, groups, vops, z, sig_col)
         residuals.append(d)
         print(f"  {corner}: 방법 {res['model'].method} (CV RMSE vop / gp: mu {res['cv']['mu'][0]:.2f} / "
               f"{res['cv']['mu'][1]:.2f} mV, log sigma {res['cv']['ls'][0]:.4f} / {res['cv']['ls'][1]:.4f})")
@@ -371,7 +372,8 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
     corr.save(out / cc.FILE_NAME)
     pd.concat(residuals).to_csv(out / f"residuals_{mode}.csv", index=False)
     rep = pd.DataFrame(report)
-    write_fit_md(out / f"fit_{mode}.md", mode, corr, pd.concat(residuals), rep, vops, offsets, warns)
+    write_fit_md(out / f"fit_{mode}.md", mode, corr, pd.concat(residuals), rep, vops, offsets, warns,
+                 pd.DataFrame(curve), mc)
     print(f"[{mode}] → {out / cc.FILE_NAME}, fit_{mode}.md")
 
 
@@ -422,11 +424,42 @@ def _fit_corner(name, off, L, vop, r_mu, r_ls, n_mu, n_ls, groups, vops, method)
     else:
         use = method
     model = build(np.ones(len(vop), bool), use == "gp")
-    return {"model": model, "loo": loo[use],
+    return {"model": model, "loo": loo[use], "build": build, "use": use,
             "cv": {"mu": (rmse["vop"][0], rmse["gp"][0]), "ls": (rmse["vop"][1], rmse["gp"][1])}}
 
 
-def write_fit_md(path: Path, mode: str, corr, res, rep, vops, offsets, warns) -> None:
+CURVE_SIZES = (3, 5, 8, 10, 15)
+
+
+def point_curve(corner, d, res, groups, vops, z, sig_col) -> List[Dict[str, Any]]:
+    """local 조건을 앞 k 개만 썼다면: k 개로 만든 보정으로 나머지(k+1 ~ n번) 조건의 corner Vmin 을 예측한 오차.
+    덱 번호 순서 = gen 순서라 corner_mc.n_points 를 k 로 줄인 것과 같은 덱이다."""
+    n_pts = int(groups.max())
+    out = []
+    for k in [k for k in CURVE_SIZES if k < n_pts]:
+        mask = groups <= k
+        row = {"corner": corner, "k": k, "decks_per_corner": k * len(vops), "test_points": int(n_pts - k)}
+        for kind in ("vop", "gp"):
+            mdl = res["build"](mask, kind == "gp")
+            errs = []
+            for pt, g in d[~mask].groupby("point"):
+                g = g.sort_values("vop")
+                if len(g) != len(vops):
+                    continue
+                rm, rl = mdl.residual(g[LOCAL_AXES].to_numpy(float), g["vop"].to_numpy())
+                vt = _vmin(g["mu_mV"].to_numpy() * 1e-3, g[sig_col].to_numpy() * 1e-3, z, vops)
+                vp = _vmin(g["mu_pred_mV"].to_numpy() * 1e-3 + rm, g["sigma_pred_mV"].to_numpy() * 1e-3 * np.exp(rl),
+                           z, vops)
+                errs.append(abs(vp - vt) * 1e3)
+            e = np.array(errs, float)
+            e = e[np.isfinite(e)]
+            row[f"{kind}_mean_mV"] = float(e.mean()) if len(e) else np.nan
+            row[f"{kind}_max_mV"] = float(e.max()) if len(e) else np.nan
+        out.append(row)
+    return out
+
+
+def write_fit_md(path: Path, mode: str, corr, res, rep, vops, offsets, warns, curve=None, mc=None) -> None:
     lines = [f"# 00d_corner_mc fit · {mode}", "",
              f"- 모델: `{corr.info['model']}`", f"- corner 위치: `{corr.info['corners_json']}`",
              f"- z 목표 {corr.info['z_target']:.3f}, 생성 {corr.info['created']}", ""]
@@ -457,6 +490,18 @@ def write_fit_md(path: Path, mode: str, corr, res, rep, vops, offsets, warns) ->
                          f"{e1.abs().max():.2f} mV | {e2.abs().max():.2f} mV |")
         lines += ["", "LOO = 그 local 조건을 빼고 만든 보정으로 예측 (처음 보는 조건에서의 오차). "
                   "censored / fail 은 NaN 이라 평균에서 빠진다."]
+    if curve is not None and len(curve):
+        n_pts = int(res["point"].max())
+        lines += ["", "## local 조건 수를 줄인다면 (corner_mc.n_points)", "",
+                  f"지금은 corner 마다 local 조건 {n_pts}개 x Vop {len(vops)}개. 앞 k 개 조건만으로 보정을 만들고 나머지 조건의 "
+                  "corner Vmin 을 예측한 오차 (처음 보는 조건 기준). 'Vop 평균' = 논문 방식, '축 의존' = local 축에 따른 차이까지.", "",
+                  "| corner | k (조건 수) | corner 당 덱 | Vop 평균: 평균 / 최대 오차 | 축 의존: 평균 / 최대 오차 | 시험 조건 |",
+                  "| --- | --- | --- | --- | --- | --- |"]
+        for r in curve.itertuples():
+            lines.append(f"| {r.corner} | {r.k} | {r.decks_per_corner} | {r.vop_mean_mV:.2f} / {r.vop_max_mV:.2f} mV | "
+                         f"{r.gp_mean_mV:.2f} / {r.gp_max_mV:.2f} mV | {r.test_points} |")
+        lines += ["", "오차가 k 를 늘려도 더 줄지 않는 가장 작은 k 를 `corner_mc.n_points` 로 쓰면 된다 "
+                  "(덱 수 = corner 수 x Vop 수 x k). 앞 k 개는 지금 덱과 같은 조건이라 이미 돌린 결과를 그대로 쓸 수 있다."]
     lines += ["", "## 적용 방식", "",
               "메인 GP(model.pkl)는 바꾸지 않고, 이 correction.pkl 에 잔차만 저장한다. Studio 가 (cn, pu) 평면에서 "
               "TT=0, corner=1 인 매끈한 가중치로 잔차를 더한다 (corner 방향 투영, 꺾임 없음). "
