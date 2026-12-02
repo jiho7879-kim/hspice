@@ -827,9 +827,8 @@ if _QT:
                 bl.setContentsMargins(2, 2, 2, 2)
                 bl.setSpacing(0)
                 grp = QW.QButtonGroup(box)
-                for key, text, tip in ((False, "공통 + skew", "NFET 공통 shift 와 PD,PG skew 로 입력 (모델 축 그대로)"),
-                                       (True, "PG / PD 따로", "PG, PD 를 따로 입력. 공통 = (PG+PD)/2, skew = (PG−PD)/2 로 "
-                                                             "바꿔 모델에 넣습니다")):
+                for key, text, tip in ((False, "공통 + skew", "모델 축 그대로: cn (NFET 공통), sk (PD,PG skew)"),
+                                       (True, "PG / PD 따로", "PG, PD 개별 입력 → cn = (PG+PD)/2, sk = (PG−PD)/2")):
                     b = QW.QPushButton(text)
                     b.setObjectName("segbtn")
                     b.setCheckable(True)
@@ -845,8 +844,7 @@ if _QT:
             pair_of = {pp[0]: pp for pp in pairs} if self.pgpd else {}
             skip = {pp[1] for pp in pairs} if self.pgpd else set()
             self.pair_rows = {}
-            l.addWidget(_lab("슬라이더 끝 = 학습 데이터 범위. 범위 밖 값도 입력할 수 있지만 외삽입니다. "
-                             "입력칸에서 ↑/↓ 로 범위의 1 % 씩 움직입니다.", "subtle", wrap=True))
+            l.addWidget(_lab("슬라이더 = 학습 범위 (밖 = 외삽) · ↑/↓ 1 % step", "subtle", wrap=True))
             l.addSpacing(4)
             from core.studio_engine import ASSIST_AXES
             self.rows = {}
@@ -887,9 +885,7 @@ if _QT:
                 l.addWidget(_hline())
                 l.addSpacing(6)
                 l.addWidget(_lab("Assist", "section"))
-                l.addWidget(_lab("WLUD (read assist) = VWL / VDD, 모델 입력축이라 read·write 둘 다에 반영. "
-                                 "NBL (write assist) = Vop × % 를 write margin 에 더해 z = (μ + Vop·NBL) / σ, "
-                                 "write 에만 반영. 두 축 모두 단일축 / Contour 축으로 고를 수 있습니다.",
+                l.addWidget(_lab("WLUD: read · write 반영<br>NBL: z = (μ + Vop·NBL) / σ, write 만 반영",
                                  "subtle", wrap=True))
                 for a in assist:
                     add_row(a)
@@ -911,11 +907,9 @@ if _QT:
 
         def _corner_section(self, l) -> None:
             l.addWidget(_lab("Global corner", "section"))
-            l.addWidget(_lab("corners.json (TT 대비 FFG / SSG / FSG / SFG 의 Vtsat 차이, cn·sk·pu 축) 을 읽습니다. "
-                             "왼쪽 조건을 TT 로 보고 각 탭의 [Worst corner] 기준에서 read 는 FSG, write 는 SFG corner 점의 Vmin 을 씁니다 "
-                             "(모델 온도와 같은 temperature_C 의 corners.json 우선). "
-                             "Global 개선 % 만큼 corner 가 TT 쪽으로 줄어듭니다.",
-                             "subtle", wrap=True))
+            l.addWidget(_lab("corners.json: TT 대비 Vtsat shift (cn · sk · pu)<br>"
+                             "Worst corner: Read FSG / Write SFG<br>"
+                             "Global 개선 %: corner 를 TT 쪽으로 축소", "subtle", wrap=True))
             row = QW.QHBoxLayout()
             self.corner_label = _lab("", "muted")
             self.corner_label.setWordWrap(True)
@@ -939,18 +933,25 @@ if _QT:
             row.addWidget(_lab("MC corner 보정"))
             self.cb_corr = QW.QComboBox()
             self.corr_keys = ["worst", "on", "off"]
-            self.cb_corr.addItems(["worst (보정 전/후 중 나쁜 쪽)", "보정 후", "보정 전 (끔)"])
+            self.cb_corr.addItems(["Worst (보정 전/후 중 높은 Vmin)", "보정 후", "보정 전"])
             self.cb_corr.setCurrentIndex(self.corr_keys.index(self.engine.corr_mode) if withc else 2)
             self.cb_corr.setEnabled(bool(withc))
             notes = [f"{sl.title}: {sl.corr_note or '보정 없음'}" for sl in self.engine.slots.values()]
-            self.cb_corr.setToolTip("실제 corner MC 잔차를 GP 예측에 더합니다 (TT 에서 0, corner 쪽으로 매끈하게 커짐).\n"
-                                    "worst: 점마다 보정 전/후 중 나쁜 쪽.  보정 전: 메인 모델 그대로.\n"
-                                    "Contour 는 보정 전 목표선을 점선으로 겹쳐 비교할 수 있습니다.\n" + "\n".join(notes))
+            self.cb_corr.setToolTip("corner MC 잔차(μ, σ)를 GP 예측에 가산. 가중치 TT 0 → corner 1.\n"
+                                    "보정 전 = model.pkl 그대로. Contour 점선 = 보정 전 목표선.\n" + "\n".join(notes))
             self.cb_corr.currentIndexChanged.connect(lambda i: self._on_corr(self.corr_keys[i]))
             row.addWidget(self.cb_corr, 1)
             l.addLayout(row)
             if self.engine.slots:
-                l.addWidget(_lab(("" if withc else "비활성 · ") + ";  ".join(notes), "subtle", wrap=True))
+                def short(sl) -> str:
+                    if sl.corr is None:
+                        return "읽기 실패" if "읽지 못함" in (sl.corr_note or "") else "파일 없음"
+                    names = ", ".join(getattr(k, "name", "?") for k in getattr(sl.corr, "corners", []))
+                    return names + ("  ⚠ 다른 모델 기준" if "다른 모델" in (sl.corr_note or "") else "")
+                st = _lab("<br>".join(f"{sl.title}: {short(sl)}" for sl in self.engine.slots.values()), "subtle",
+                          wrap=True)
+                st.setToolTip("\n".join(notes))
+                l.addWidget(st)
             self._update_corner_label()
 
         def _update_corner_label(self) -> None:
@@ -972,14 +973,14 @@ if _QT:
                 for sl in self.engine.slots.values():
                     d = pick_corner_set(self.corner_sets, sl.mode, sl.temperature) or {}
                     tc = d.get("temperature_C")
-                    if sl.temperature is not None and (tc is None or abs(float(tc) - sl.temperature) > 0.5):
-                        lines.append(f"<span style='color:{C['warn']}'>⚠ {sl.title} {sl.temperature:g}°C 모델: "
-                                     f"같은 온도 corner 없음 → {('%g°C' % tc) if tc is not None else '온도 미상'} "
-                                     f"corner 사용</span>")
+                    if self.per_temp and sl.temperature is not None and \
+                            (tc is None or abs(float(tc) - sl.temperature) > 0.5):
+                        lines.append(f"<span style='color:{C['warn']}'>⚠ {sl.title} {sl.temperature:g}°C: "
+                                     f"{('%g°C' % tc) if tc is not None else '온도 미상'} corner 사용</span>")
                 self.corner_label.setText("<br>".join(lines))
                 self.corner_label.setToolTip("\n".join(d["path"] for d in self.corner_sets.values()))
             else:
-                self.corner_label.setText("corners.json 없음 → TT 기준만 가능")
+                self.corner_label.setText("corners.json 없음 (TT 만)")
                 self.corner_label.setToolTip("")
             self.e_improve.setEnabled(bool(self.corner_sets))
             self._sync_basis()
@@ -1123,9 +1124,9 @@ if _QT:
             nd = _decimals(clo, chi) + 1
             bad = []
             if not (slo - 1e-9 <= k <= shi + 1e-9):
-                bad.append(f"PG−PD = {_fmt(2 * k, nd)} 가 학습 범위 {_fmt(2 * slo, nd)} … {_fmt(2 * shi, nd)} 밖")
+                bad.append(f"PG−PD {_fmt(2 * k, nd)} (학습 {_fmt(2 * slo, nd)} … {_fmt(2 * shi, nd)})")
             if not (clo - 1e-9 <= c <= chi + 1e-9):
-                bad.append(f"(PG+PD)/2 = {_fmt(c, nd)} 가 학습 범위 {_fmt(clo, nd)} … {_fmt(chi, nd)} 밖")
+                bad.append(f"(PG+PD)/2 {_fmt(c, nd)} (학습 {_fmt(clo, nd)} … {_fmt(chi, nd)})")
             return bad
 
         def _pair_note(self, com: str) -> None:
@@ -1138,7 +1139,7 @@ if _QT:
             else:
                 sk = self._pair_sk(com)
                 nd = _decimals(*self.engine.axis_range(com)) + 1
-                w.setText(f"→ 모델 입력  {com} = {_fmt(self.values[com], nd)},  {sk} = {_fmt(self.values[sk], nd)}")
+                w.setText(f"→ {com} {_fmt(self.values[com], nd)},  {sk} {_fmt(self.values[sk], nd)}")
                 w.setStyleSheet("")
 
         def _sync_rows(self) -> None:
@@ -1170,12 +1171,12 @@ if _QT:
             if self.pending:
                 self.btn_apply.setText("계산   (조건 바뀜)")
                 self.btn_apply.setStyleSheet(f"background:{C['warn']};")
-                self.pending_label.setText("바뀐 조건은 아직 계산되지 않았습니다. 화면의 숫자·그림은 이전 조건입니다.")
+                self.pending_label.setText("미계산 조건 있음 · 표시값은 이전 조건")
                 self.pending_label.setStyleSheet(f"color:{C['warn']};")
             else:
                 self.btn_apply.setText("계산")
                 self.btn_apply.setStyleSheet("")
-                self.pending_label.setText("값을 바꾼 뒤 [계산] 을 누르면 모든 탭에 반영됩니다.")
+                self.pending_label.setText("[계산] = 전체 탭 갱신 (Ctrl+Enter)")
                 self.pending_label.setStyleSheet("")
             self.btn_apply.setEnabled(bool(self.rows))
 
@@ -1201,21 +1202,21 @@ if _QT:
             try:
                 if self.cb_z.isChecked():
                     z = float(self.e_z.text())
-                    self.z_label.setText(f"목표 z = {z:.3f}  (직접 입력)")
+                    self.z_label.setText(f"z = {z:.3f}  (직접 입력)")
                     return z
                 mb, y = float(self.e_mb.text()), float(self.e_yield.text()) / 100
                 if not (mb > 0 and 0 < y < 1):
                     raise ValueError
                 z = z_from_yield(mb, y)
                 self.e_z.setText(_fmt(z, 3))
-                self.z_label.setText(f"목표 z = {z:.3f}   ({_fmt(mb, 3)} Mb 어레이 {_fmt(y * 100, 4)} % 수율)")
+                self.z_label.setText(f"z = {z:.3f}  ({_fmt(mb, 3)} Mb, yield {_fmt(y * 100, 4)} %)")
                 return z
             except ValueError:
                 try:
                     z = float(self.e_z.text())
                 except ValueError:
                     z = 6.0
-                self.z_label.setText(f"입력값을 읽을 수 없어 z = {z:.3f} 사용")
+                self.z_label.setText(f"⚠ 입력 오류 → z = {z:.3f} 사용")
                 return z
 
         # -- 탭 ------------------------------------------------------------------------
