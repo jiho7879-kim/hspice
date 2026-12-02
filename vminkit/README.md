@@ -196,9 +196,11 @@ python vminkit/04_studio.py                                             # 화면
   노드 설정 `corners.per_temperature: true` 로 열면 (`--config` 또는 [노드 설정에서 찾기]) 모델 온도와 같은
   corners.json 을 고르고, 없으면 가장 가까운 온도. 설정 없이 모델만 열면 false 로 본다.
 - signoff corner 보정: `work_dir/00d_corner_mc/<mode>/correction.pkl` (00d_corner_mc.py) 이 있으면 모델을 열 때 읽어
-  GP 예측 μ, σ 에 corner MC 잔차를 더한다 (TT 에서 0, corner 쪽으로 선형, Global 개선 % 만큼 줄어듦, 불확도는 그대로).
-  왼쪽 Global corner 아래 [MC corner 보정] 에서 고른다: worst (기본, 점마다 보정 전/후 중 z 가 낮은 쪽 → Vmin 은
-  둘 중 높은 값), 항상 보정, 끔. 파일이 없으면 보정 없이 동작.
+  GP 예측 μ, σ 에 corner MC 잔차를 더한다 (TT 에서 0, corner 에서 1 인 매끈한 가중치, 불확도는 그대로).
+  model.pkl 은 그대로라 보정 전/후를 언제든 바꿔 본다: 왼쪽 Global corner 아래 [MC corner 보정] = worst (기본,
+  점마다 보정 전/후 중 나쁜 쪽) / 보정 후 / 보정 전 (끔). 보정 파일이 없으면 이 선택은 비활성이고 이유(찾은 경로,
+  읽기 실패, 다른 모델로 만든 보정)가 바로 아래에 나온다. Contour 는 보정을 쓰는 동안 보정 전 목표선을 점선으로
+  겹치고, CSV 에 `vmin_<모델>_uncorrected_V` 열을 더한다.
 - 계산은 버튼을 눌렀을 때만: 왼쪽 [계산] = 현재 조건 Vmin 탭, sweep / Contour / 민감도 탭은 각자의 [계산].
   탭을 바꾸거나 기준을 바꿔도 자동으로 계산하지 않는다 (결과가 낡으면 안내 표시).
 - 속도: 여러 조건 Vmin 은 GP 를 Vop 9 점에서만 계산하고 Vop 방향 cubic spline 으로 5 mV 격자에 펴서 찾고
@@ -289,5 +291,10 @@ signoff corner(FSG, SFG)를 실제 corner 모델(#CORNER#)로 local MC 해서, �
   기본 폴더 `work_dir/00d_corner_mc/<mode>/decks` (학습 sim_dirs 와 같으면 멈춘다). 설정 `corner_mc` 는 선택.
 - 보정: 논문 방식(Vop 별 잔차) 하나. 잔차가 local 조건에 따라 달라지면 그 차이까지 자동으로 반영한다 (고를 옵션 없음).
   corner 위치는 `00c_corners/corners.json` (25 °C. `corners.per_temperature: true` 면 mode 온도 파일).
-- 적용: (cn, pu) 평면에서 TT = 0, corner = 1 로 가중 (TT→corner 직선 위에서는 거리에 비례, 옆으로 멀어지면 0).
-  Global 개선 % 로 box 가 줄면 보정도 같은 비율로 준다. `fit_<mode>.md` 에 보정 전/후 corner Vmin 오차가 나온다.
+- 메인 모델(model.pkl)은 다시 학습하지도 덮어쓰지도 않는다. 결과는 별도 파일 `00d_corner_mc/<mode>/correction.pkl`.
+  대상 모델은 Studio 가 여는 `02_train/<mode>_all/model.pkl` (없으면 `<mode>/model.pkl`, `--model` 로 지정).
+  다른 모델로 만든 보정이면 Studio 가 경고한다 (잔차는 그 모델 예측과의 차이라 같은 모델로 fit 해야 정확).
+- 적용: corner 방향 투영 t (TT 0, corner 1) 의 매끈한 ramp 로 가중 (t ≤ 0 은 0, TT 에서 기울기 0, corner 너머는 직선).
+  (cn, pu) 평면 어디서도 꺾이지 않아 사선 Vmin 등고선이 곧게 유지된다. 예전 가중(corner 방향 좁은 능선 +
+  t = 0, 1 에서 잘림)은 등고선이 corner 방향을 지나며 V 자로 꺾였다. Global 개선 % 로 box 가 줄면 보정도 그 위치의
+  ramp 만큼 준다. `fit_<mode>.md` 에 보정 전/후 corner Vmin 오차가 나온다.

@@ -257,7 +257,14 @@ def main() -> None:
         sw.corr = _StubCorr(-0.010)           # 나빠지는 보정 → worst 는 보정 후
         r_w = eng.curves(sw, cond, Z)
         assert np.allclose(r_w["mu"] - base_c["mu"], -10.0) and r_w["vmin"] >= base_c["vmin"]
+        # 보정 전 평면은 GUI 선택(corr_mode)을 바꾸지 않고 따로 계산
+        xs3 = np.linspace(-20, 20, 3)
+        p_on = eng.plane(cond, "cn", xs3, "pu", xs3, Z)["write_all"]
+        p_off = eng.plane_uncorrected(cond, "cn", xs3, "pu", xs3, Z)["write_all"]
+        assert eng.corr_mode == "worst" and eng.has_correction()
+        assert np.all(p_on.vmin >= p_off.vmin - 1e-12) and np.any(p_on.vmin > p_off.vmin + 1e-4)
         sw.corr = None
+        assert all("보정 파일 없음" in sl.corr_note for sl in eng.slots.values())
 
         # 빠른 평균(스레드, 행렬곱 거리) = Surrogate.predict, Vop 9점 + spline Vmin ≈ 촘촘한 직접 계산
         s0 = eng.slots["read_all"]
@@ -330,6 +337,9 @@ def gui_smoke(found) -> None:
     assert win.kpi["read_all"]["val"].text().endswith("V")
     assert list(win.corner_sets) == ["*@25"], win.corner_sets   # 00c_corners/corners.json 자동으로
     assert win.corner_table.rowCount() == 3 and win.corner_table.columnCount() == 7
+    # MC corner 보정 선택은 보정 파일이 없어도 보이고 (비활성), 이유가 툴팁에 있다
+    assert win.cb_corr is not None and not win.cb_corr.isEnabled()
+    assert "보정 파일 없음" in win.cb_corr.toolTip()
     before = win.kpi["read_all"]["val"].text()
     win.rows["cn"].set_value(50)              # 슬라이더만 움직이면 계산하지 않는다
     for _ in range(30):
