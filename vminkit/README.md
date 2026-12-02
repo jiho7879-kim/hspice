@@ -200,7 +200,7 @@ python vminkit/04_studio.py                                             # 화면
   model.pkl 은 그대로라 보정 전/후를 언제든 바꿔 본다: 왼쪽 Global corner 아래 [MC corner 보정] = worst (기본,
   점마다 보정 전/후 중 나쁜 쪽) / 보정 후 / 보정 전 (끔). 보정 파일이 없으면 이 선택은 비활성이고 이유(찾은 경로,
   읽기 실패, 다른 모델로 만든 보정)가 바로 아래에 나온다. Contour 는 보정을 쓰는 동안 보정 전 목표선을 점선으로
-  겹치고, CSV 에 `vmin_<모델>_uncorrected_V` 열을 더한다.
+  겹치고, CSV 에 `<모드> Vmin 보정 전 (V)` 열을 더한다.
 - 계산은 버튼을 눌렀을 때만: 왼쪽 [계산] = 현재 조건 Vmin 탭, sweep / Contour / 민감도 탭은 각자의 [계산].
   탭을 바꾸거나 기준을 바꿔도 자동으로 계산하지 않는다 (결과가 낡으면 안내 표시).
 - 속도: 여러 조건 Vmin 은 GP 를 Vop 9 점에서만 계산하고 Vop 방향 cubic spline 으로 5 mV 격자에 펴서 찾고
@@ -225,7 +225,11 @@ python vminkit/04_studio.py                                             # 화면
   - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
 - Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.
   가장 낮은 Vop 에서 이미 목표 z 를 넘으면 `≤ 0.40 V`, 가장 높은 Vop 에서도 못 넘으면 `> 0.80 V` 로 표시한다.
-- 그림(PNG/PDF/SVG), CSV (곡선, 단일축, Contour = 설정 격자의 모든 점 Vmin + Global corner 점 Vmin, 민감도), 조건(json) 저장/불러오기가 있다. 계산부는 `core/studio_engine.py`.
+- 그림(PNG/PDF/SVG), 조건(json) 저장/불러오기, 탭마다 [CSV 내보내기]:
+  현재 조건 Vmin (조건 / 모드별 Vmin ±1σ / Global corner 표), 단일축 (축 값별 Vmin), Contour (조건 / Global corner
+  위치·Vmin / 설정 격자 모든 점 Vmin), 민감도, Vop 곡선. 표 여러 개를 제목 줄로 나눠 CSV 하나에 쓴다 (utf-8-sig, Excel 한글 OK).
+  Vmin 열은 계산값 그대로 (하한 통과 = Vop 하한), 비어 있던 칸(Vop 상한까지 미달)만 Contour 와 같은 외삽 추정값으로 채우고
+  `비고` 열에 `Vop>0.8 외삽` / `≤0.4` / `fail` / `축 외삽` 으로 표시한다. 계산부는 `core/studio_engine.py`.
 - 모델을 처음 열 때 GP 행렬을 계산한다 (8500행이면 모델당 약 10~30 s, 메모리 약 1.8 GB). 결과를 `model.pkl` 옆
   `studio_cache/`(쓸 수 없으면 `~/.cache/vminkit_studio/`)에 저장해서 다음부터는 모델당 1 s 안팎으로 열린다
   (디스크: 8500행 모델 하나에 약 1.2 GB). `model.pkl` 을 다시 학습하면 캐시도 자동으로 다시 만든다
