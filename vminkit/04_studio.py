@@ -241,14 +241,20 @@ def main(argv: Optional[List[str]] = None) -> None:
 
 def _display_field(xs, ys, V, vb, up: int = 4, pad: float = 0.05):
     """Contour 그림용 값. 계산값(V)은 그대로 두고 그리기만:
-    1) Vop 범위 밖은 [하한 - pad, 상한 + pad] 로 누른다. 2.0 V 같은 외삽값이나 'fail' 을 그대로 두면 이웃 격자점과
+    1) Vop 범위 밖은 [하한 - pad, 상한 + pad] 로 부드럽게(tanh) 누른다. 2.0 V 같은 외삽값이나 'fail' 을 그대로 두면 이웃 격자점과
        선형 보간할 때 0.6 → 0.8 V 색 띠가 한 칸의 몇 % 안에 몰려 목표선 바로 옆에 fail 색이 붙어 보인다.
     2) 추정 못 한 점(NaN)은 이웃 값의 평균으로 메운다 (경계값 고정한 Laplace 반복) → 빈칸 없이 주변과 이어짐.
     3) 격자를 up 배로 촘촘히 해 bicubic 보간 (격자점 값은 그대로) → 매끈한 경계."""
     import numpy as np
     from scipy.interpolate import RectBivariateSpline
     lo, hi = vb[0] - pad, vb[1] + pad
-    D = np.clip(np.asarray(V, float), lo, hi)
+    # Vop 범위 밖은 tanh 로 부드럽게 눌러 [하한 - pad, 상한 + pad] 안에 넣는다 (범위 안 값은 그대로).
+    # 예전처럼 딱 잘라(clip) 평평한 고원을 만들면 고원 가장자리에서 cubic 보간이 출렁여 등고선이 꺾여 보였다.
+    D = np.asarray(V, float).copy()
+    with np.errstate(invalid="ignore"):
+        up_, dn_ = D > vb[1], D < vb[0]
+    D[up_] = vb[1] + pad * np.tanh((D[up_] - vb[1]) / pad)
+    D[dn_] = vb[0] - pad * np.tanh((vb[0] - D[dn_]) / pad)
     nan = np.isnan(D)
     if nan.all():
         D = np.full(D.shape, hi)
@@ -926,27 +932,25 @@ if _QT:
             row.addWidget(_lab("%", "muted"))
             row.addStretch(1)
             l.addLayout(row)
-            # signoff corner 보정 (00d_corner_mc/<mode>/correction.pkl 이 있는 모델만)
+            # signoff corner 보정 (00d_corner_mc/<mode>/correction.pkl). model.pkl 은 그대로라 보정 전/후를 바꿔 볼 수 있다.
+            # 보정 파일이 없어도 항상 보이고, 못 쓰면 비활성 + 이유.
             withc = [sl for sl in self.engine.slots.values() if sl.corr is not None]
-            self.cb_corr = None
-            if withc:
-                info = []
-                for sl in withc:
-                    names = ", ".join(getattr(k, "name", "?") for k in getattr(sl.corr, "corners", []))
-                    info.append(f"{sl.title}: {names}")
-                row = QW.QHBoxLayout()
-                row.addWidget(_lab("MC corner 보정"))
-                self.cb_corr = QW.QComboBox()
-                self.corr_keys = ["worst", "on", "off"]
-                self.cb_corr.addItems(["worst (보정 전/후 중 나쁜 쪽)", "항상 보정", "끔"])
-                self.cb_corr.setCurrentIndex(self.corr_keys.index(self.engine.corr_mode))
-                self.cb_corr.setToolTip("실제 corner MC 로 구한 잔차를 GP 예측에 더합니다 (TT 에서 0, corner 쪽으로 커짐).\n"
-                                        "worst: 점마다 보정 전/후 중 z 가 낮은 쪽을 써서 Vmin 이 둘 중 높은 값이 됩니다.\n"
-                                        + "\n".join(info))
-                self.cb_corr.currentIndexChanged.connect(lambda i: self._on_corr(self.corr_keys[i]))
-                row.addWidget(self.cb_corr, 1)
-                l.addLayout(row)
-                l.addWidget(_lab("corner 보정 적용됨  ·  " + ";  ".join(info), "subtle", wrap=True))
+            row = QW.QHBoxLayout()
+            row.addWidget(_lab("MC corner 보정"))
+            self.cb_corr = QW.QComboBox()
+            self.corr_keys = ["worst", "on", "off"]
+            self.cb_corr.addItems(["worst (보정 전/후 중 나쁜 쪽)", "보정 후", "보정 전 (끔)"])
+            self.cb_corr.setCurrentIndex(self.corr_keys.index(self.engine.corr_mode) if withc else 2)
+            self.cb_corr.setEnabled(bool(withc))
+            notes = [f"{sl.title}: {sl.corr_note or '보정 없음'}" for sl in self.engine.slots.values()]
+            self.cb_corr.setToolTip("실제 corner MC 잔차를 GP 예측에 더합니다 (TT 에서 0, corner 쪽으로 매끈하게 커짐).\n"
+                                    "worst: 점마다 보정 전/후 중 나쁜 쪽.  보정 전: 메인 모델 그대로.\n"
+                                    "Contour 는 보정 전 목표선을 점선으로 겹쳐 비교할 수 있습니다.\n" + "\n".join(notes))
+            self.cb_corr.currentIndexChanged.connect(lambda i: self._on_corr(self.corr_keys[i]))
+            row.addWidget(self.cb_corr, 1)
+            l.addLayout(row)
+            if self.engine.slots:
+                l.addWidget(_lab(("" if withc else "비활성 · ") + ";  ".join(notes), "subtle", wrap=True))
             self._update_corner_label()
 
         def _update_corner_label(self) -> None:
@@ -1796,15 +1800,21 @@ if _QT:
                 # Vtsat 으로 구한 cn, pu 에서 예측한 Vmin)과 같은 점·같은 계산이라 색과 숫자가 맞는다.
                 # (예전 Worst map 은 각 점을 TT 로 보고 worst corner 만큼 한 번 더 옮긴 값이라 box 위에서 corner 가
                 #  두 번 적용되어 색이 숫자보다 훨씬 나빴다.)
-                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, p)
+                both = self.engine.has_correction() and self.engine.corr_mode != "off"
+                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, (lambda f: p(f / 2)) if both else p)
+                # 보정을 쓰는 중이면 보정 전 평면도 계산해 목표선을 점선으로 겹친다 (보정 영향 비교)
+                raw = self.engine.plane_uncorrected(cond, xa, xs, ya, ys, z_t, lambda f: p(0.5 + f / 2)) \
+                    if both else None
                 cr = self.engine.corner_vmin(cond, sets, imp, z_t) if sets else None
-                return res, cr
+                return res, cr, raw
             self._run(f"Contour ({basis}, {rows:,} 조건)", work,
-                      lambda r: self._store_map(xa, xs, ya, ys, r[0], cond, z_t, basis, r[1], sets, imp))
+                      lambda r: self._store_map(xa, xs, ya, ys, r[0], cond, z_t, basis, r[1], sets, imp, r[2]))
 
-        def _store_map(self, xa, xs, ya, ys, res, cond, z_t, basis="TT", cr=None, sets=None, imp=0.0) -> None:
+        def _store_map(self, xa, xs, ya, ys, res, cond, z_t, basis="TT", cr=None, sets=None, imp=0.0,
+                       raw=None) -> None:
             self.dirty["map"] = False
             self.last["map"] = (xa, xs, ya, ys, res, cond, z_t)
+            self.last["map_raw"] = raw            # 보정 전 평면 (보정을 안 쓰면 None)
             self.last["map_corner"] = (basis, cr, sets or {}, imp)
             self.mp_result.setStyleSheet("")
             self._redraw_map()
@@ -1879,6 +1889,21 @@ if _QT:
                                        linestyles="--")
                         handles.append(Line2D([], [], color=self.colors[n], lw=1.4, ls="--",
                                               label=f"{self.engine.slots[n].title} limit"))
+                raw = self.last.get("map_raw")
+                if raw:
+                    # 보정 전 (메인 모델 그대로) 목표선: 보정이 목표선을 얼마나 옮기는지 비교
+                    E0 = {n: extended_vmin(r, vb) for n, r in raw.items()}
+                    if key == "__chip__":
+                        S0 = np.vstack(list(E0.values()))
+                        V0 = np.where(np.isnan(S0).any(axis=0), np.nan,
+                                      np.max(np.where(np.isnan(S0), -np.inf, S0), axis=0))
+                    else:
+                        V0 = E0.get(key)
+                    if V0 is not None:
+                        D0 = _display_field(xs, ys, V0.reshape(shape), vb)[2]
+                        if np.nanmin(D0) <= tgt <= np.nanmax(D0):
+                            ax.contour(XX, YY, D0, levels=[tgt], colors=C["text"], linewidths=1.3, linestyles=":")
+                        handles.append(Line2D([], [], color=C["text"], lw=1.3, ls=":", label="target (보정 전)"))
                 frac = (np.isfinite(V) & (V <= tgt)).mean()
                 # 목표선 근처 실제 기울기 (계산값 그대로, 그림 보정 전): |∇Vmin| mV / mV. 크면 경계가 정말 가파른 것
                 gy_, gx_ = np.gradient(V * 1e3, ys, xs)
@@ -2675,6 +2700,8 @@ if _QT:
                 g["vmin_V"] = chip_vmin(res, vb)[0]
             for n, r in res.items():
                 g[f"vmin_{n}_extrapolated_V"] = extended_vmin(r, vb)   # Vop 범위 밖도 z 직선 연장 추정 (그림 값)
+            for n, r in (self.last.get("map_raw") or {}).items():         # 보정 전 (메인 모델 그대로)
+                g[f"vmin_{n}_uncorrected_V"] = np.where(r.censored, vb[0], r.vmin)
             frames = [g]
             _basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
             if cr is not None:

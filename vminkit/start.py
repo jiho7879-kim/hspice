@@ -271,7 +271,7 @@ def m_corners(c: str, cfg) -> None:
 
 def m_corner_mc(c: str, cfg) -> None:
     i = choose("Signoff corner 보정 (00d_corner_mc, FSG/SFG 실제 corner MC)",
-               ["덱 미리보기", "덱 만들기 (gen, mode 당 200개)", "결과 추출 (extract)", "보정 모델 만들기 (fit, 02_train 뒤)"],
+               ["덱 미리보기", "덱 만들기 (gen, mode 당 200개)", "결과 추출 (extract)", "보정 파일 만들기 (fit, 02_train 뒤. model.pkl 은 그대로)"],
                default=0)
     if i < 0:
         return

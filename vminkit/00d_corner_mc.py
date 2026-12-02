@@ -3,7 +3,7 @@
     python vminkit/00d_corner_mc.py --config vminkit/configs/my_node.json gen            # 덱 만들기
     (덱을 PrimeSim 으로 시뮬레이션)
     python vminkit/00d_corner_mc.py --config ... extract                                 # mu / sigma 뽑기
-    python vminkit/00d_corner_mc.py --config ... fit                                     # 보정 모델 (02_train 뒤)
+    python vminkit/00d_corner_mc.py --config ... fit                                     # 보정 파일 correction.pkl (02_train 뒤, model.pkl 은 그대로)
     --mode read / write 로 한 mode 만. 기본은 설정의 모든 mode.
 
 왜
@@ -23,13 +23,14 @@
   - 기본 폴더: work_dir/00d_corner_mc/<mode>/decks. 학습 덱 폴더(sim_dirs)와 섞지 말 것
     (섞으면 01_extract 가 학습 데이터로 읽는다).
 
-보정 (fit) — 02_train 이 끝난 모델이 있어야 한다
+보정 (fit) — 02_train 이 끝난 모델이 있어야 한다. 메인 모델(model.pkl)은 다시 학습하지도 덮어쓰지도 않는다.
+  - 대상 모델: 02_train/<mode>_all/model.pkl (Studio 가 여는 모델), 없으면 02_train/<mode>/model.pkl (--model 로 지정 가능)
   - corner 위치(cn, sk, pu)는 00c_corners/corners.json (25 °C) 에서 읽는다. corners.per_temperature 가
     true 면 mode 온도의 파일(00c_corners/T125/corners.json 등)을 먼저 쓴다.
   - 잔차 = 실측 - 예측 (mu, log sigma), Vop 마다 평균 → "vop" 보정 (논문 방식)
   - local 축에 따라 잔차가 달라지면 작은 GP 를 더한다 ("gp"). 조건 단위 leave-one-out CV 에서
     vop 보다 10 % 이상 좋을 때만 쓴다. 사용자가 고를 것은 없다 (자동).
-  - 출력: work_dir/00d_corner_mc/<mode>/correction.pkl (GUI 가 모델 옆에서 자동으로 읽음),
+  - 출력: work_dir/00d_corner_mc/<mode>/correction.pkl (별도 파일. Studio 가 자동으로 읽고 보정 전/후 전환 가능),
           fit_<mode>.md (보정 전/후 corner Vmin 오차), residuals_<mode>.csv
 
 설정 (선택, 없으면 기본값):
@@ -104,6 +105,16 @@ def _mcfg(cfg: Dict[str, Any], mode: str) -> Dict[str, Any]:
     return {"corners": list(cs), "n_points": int(c.get("n_points", 20)), "seed": int(c.get("seed", 2031)),
             "deck_out_dir": out_dir, "sim_dirs": [Path(s) for s in sims], "base": base,
             "corner_values": cvals, "width": float(c.get("width", cc.DEFAULT_WIDTH))}
+
+
+def default_model(cfg: Dict[str, Any], mode: str) -> Path:
+    """보정할 메인 모델: Studio 가 여는 전체 데이터 모델(02_train/<mode>_all)이 있으면 그것, 없으면 02_train/<mode>.
+    잔차는 '그 모델' 의 예측과의 차이라 Studio 에서 여는 모델과 같아야 한다."""
+    root = Path(cfg["work_dir"]) / "02_train"
+    for d in (f"{mode}_all", mode):
+        if (root / d / "model.pkl").is_file():
+            return root / d / "model.pkl"
+    return root / mode / "model.pkl"
 
 
 def local_points(cfg: Dict[str, Any], n: int, seed: int) -> List[Dict[str, float]]:
@@ -280,7 +291,7 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
     if not dpath.is_file():
         raise SystemExit(f"{dpath} 가 없습니다 (extract 를 먼저)")
     df = pd.read_csv(dpath)
-    mp = Path(model_path) if model_path else Path(cfg["work_dir"]) / "02_train" / mode / "model.pkl"
+    mp = Path(model_path) if model_path else default_model(cfg, mode)
     if not mp.is_file():
         raise SystemExit(f"모델이 없습니다: {mp} (02_train.py 를 먼저)")
     cj, warns = find_corners_json(cfg, mode)
@@ -447,9 +458,9 @@ def write_fit_md(path: Path, mode: str, corr, res, rep, vops, offsets, warns) ->
         lines += ["", "LOO = 그 local 조건을 빼고 만든 보정으로 예측 (처음 보는 조건에서의 오차). "
                   "censored / fail 은 NaN 이라 평균에서 빠진다."]
     lines += ["", "## 적용 방식", "",
-              "메인 GP 는 그대로 두고 (cn, pu) 평면에서 TT=0, corner=1 로 가중해 잔차를 더한다. "
-              f"Global 개선 % 로 corner 가 TT 쪽으로 줄면 보정도 같은 비율로 준다. 옆으로 퍼지는 폭 {corr.width:g} "
-              "(corner 거리 대비)."]
+              "메인 GP(model.pkl)는 바꾸지 않고, 이 correction.pkl 에 잔차만 저장한다. Studio 가 (cn, pu) 평면에서 "
+              "TT=0, corner=1 인 매끈한 가중치로 잔차를 더한다 (corner 방향 투영, 꺾임 없음). "
+              "Global 개선 % 로 corner 가 TT 쪽으로 줄면 보정도 그만큼 준다."]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -463,7 +474,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--threads", default="4", help="CPU 스레드 수 (기본 4)")
     ap.add_argument("--method", choices=["auto", "vop", "gp"], default="auto", help=argparse.SUPPRESS)  # 개발·비교용
-    ap.add_argument("--model", default=None, help="fit: model.pkl 경로 (기본 work_dir/02_train/<mode>/model.pkl)")
+    ap.add_argument("--model", default=None, help="fit: model.pkl 경로 (기본 work_dir/02_train/<mode>_all/model.pkl, 없으면 <mode>/model.pkl)")
     a = ap.parse_args(argv)
     try:
         cfg = load_config(a.config)

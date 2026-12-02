@@ -13,6 +13,7 @@ import glob
 import json
 import math
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -324,6 +325,7 @@ class ModelSlot:
     ranges: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     corr: Any = None          # 00d_corner_mc 의 signoff corner 보정 (CornerCorrection, 없으면 None)
     corr_path: Optional[Path] = None
+    corr_note: str = ""       # 보정 상태 한 줄 (없음 / 읽기 실패 / 다른 모델용 등) — GUI 에 그대로 표시
 
     @property
     def mode(self) -> str:
@@ -466,14 +468,33 @@ def load_model(path: str | Path, cache: bool = True, log: Optional[Callable[[str
     slot = ModelSlot(name=path.parent.name, path=path, surr=surr, meta=meta, axes=axes,
                      vops=sorted(vops), ranges=ranges)
     # signoff corner 보정 (00d_corner_mc 가 만든 correction.pkl, 선택). 없거나 못 읽으면 보정 없이.
+    # model.pkl 은 그대로이고 보정은 별도 파일이라, GUI 에서 보정 전 / 후를 언제든 바꿔 볼 수 있다.
+    say = log or (lambda m: None)
     try:
-        from .corner_correction import find_correction, load_correction
+        from .corner_correction import FILE_NAME, find_correction, load_correction
         cp = find_correction(path, slot.mode)
-        if cp is not None:
+        if cp is None:
+            wd = path.resolve().parent.parent.parent
+            slot.corr_note = (f"보정 파일 없음 ({wd.name}/00d_corner_mc/{slot.mode}/{FILE_NAME}) "
+                              f"→ 00d_corner_mc.py fit 후 자동 적용")
+        else:
             slot.corr, slot.corr_path = load_correction(cp), cp
-            (log or (lambda m: None))(f"corner 보정 불러옴: {cp}")
+            names = ", ".join(getattr(k, "name", "?") for k in getattr(slot.corr, "corners", []))
+            slot.corr_note = f"{names} 보정 ({cp.parent.name}/{cp.name})"
+            fitted = str((getattr(slot.corr, "info", {}) or {}).get("model", ""))
+            if fitted:
+                try:
+                    same = Path(fitted).resolve() == path.resolve()
+                except OSError:
+                    same = False
+                if not same:
+                    slot.corr_note += (f" · ⚠ 다른 모델로 만든 보정 ({Path(fitted).parent.name}/model.pkl). "
+                                       f"이 모델로 fit 을 다시 하세요: 00d_corner_mc.py fit --model {path}")
+            say(f"corner 보정 불러옴: {cp}")
     except Exception as ex:  # noqa: BLE001
-        (log or (lambda m: None))(f"corner 보정을 읽지 못해 보정 없이 씁니다: {ex}")
+        slot.corr, slot.corr_path = None, None
+        slot.corr_note = f"보정 파일을 읽지 못함: {ex}"
+        say(f"corner 보정을 읽지 못해 보정 없이 씁니다: {ex}")
     return slot
 
 
@@ -505,6 +526,7 @@ class Engine:
         self._fast: Dict[int, _FastMean] = {}
         # corner 보정(correction.pkl): 'worst' = 보정 전/후 중 z 가 낮은(Vmin 이 높은) 쪽, 'on' = 항상 보정, 'off'
         self.corr_mode = "worst"
+        self._tl = threading.local()
         self.slots: Dict[str, ModelSlot] = {}
         self.vop_step = vop_step
 
@@ -629,7 +651,7 @@ class Engine:
             add = (nbl[:, None] * np.asarray(vops, float)[None, :]).ravel()
         else:
             add = 0.0
-        mode = self.corr_mode if slot.corr is not None else "off"
+        mode = (getattr(self._tl, "corr", None) or self.corr_mode) if slot.corr is not None else "off"
         if mode in ("on", "worst"):
             # 주 GP 는 그대로, corner MC 잔차를 더한다 (TT 에서 0, corner 방향으로 선형, std 는 그대로)
             mu_c, sg_c = slot.corr.apply(X, mu, sg)
@@ -644,6 +666,18 @@ class Engine:
         return mu, mu_sd, sg, sg_sd
 
     # -- 공개 API ----------------------------------------------------------------
+    def has_correction(self) -> bool:
+        return any(s.corr is not None for s in self.slots.values())
+
+    def plane_uncorrected(self, cond: Dict[str, float], xa: str, xs: np.ndarray, ya: str, ys: np.ndarray,
+                          z_target: float, progress: Optional[Callable[[float], None]] = None) -> Dict[str, VminResult]:
+        """보정 전 (메인 모델 그대로) 평면 — 보정 후와 겹쳐 비교용."""
+        self._tl.corr = "off"          # 이 스레드에서만 (GUI 의 선택값은 건드리지 않음)
+        try:
+            return self.plane(cond, xa, xs, ya, ys, z_target, progress)
+        finally:
+            self._tl.corr = None
+
     def curves(self, slot: ModelSlot, cond: Dict[str, float], z_target: float,
                vops: Optional[np.ndarray] = None) -> Dict[str, Any]:
         """한 조건의 Vop 곡선 (mV 단위) + Vmin (불확도 범위 포함)."""
@@ -899,7 +933,7 @@ EXT_MAX = 0.5        # Vop 범위 밖으로 최대 이만큼까지만 연장 (V)
 
 
 def _extend_vmin(z: np.ndarray, z_target: float, vops: np.ndarray, vm: np.ndarray, cen: np.ndarray) -> np.ndarray:
-    """그림(Contour)용 Vmin: Vop 범위 안이면 vm 그대로, 범위 밖(fail / censored)은 z(Vop) 를 끝 구간 기울기로
+    """그림(Contour)용 Vmin: Vop 범위 안이면 vm 그대로, 범위 밖(fail / censored)은 z(Vop) 를 끝 구간 최소제곱 기울기로
     직선 연장해 목표 z 를 지나는 Vop 를 추정 (기울기 ≤ 0 이면 NaN). Vop 범위 밖이라 참고용."""
     out = vm.astype(float).copy()
     k = max(1, int(round(EXT_SPAN / max(vops[1] - vops[0], 1e-9)))) if len(vops) > 1 else 1
@@ -907,12 +941,17 @@ def _extend_vmin(z: np.ndarray, z_target: float, vops: np.ndarray, vm: np.ndarra
     if k < 1:
         return out
     fail = np.isnan(vm) & ~cen
+    def ls_slope(zz: np.ndarray, vv: np.ndarray) -> np.ndarray:
+        # 끝 구간 (k+1 점) 최소제곱 기울기: 두 점 차분보다 spline 끝의 출렁임에 덜 민감 → 외삽 등고선이 덜 꺾인다
+        dv = vv - vv.mean()
+        return (zz - zz.mean(axis=1, keepdims=True)) @ dv / float(dv @ dv)
+
     if fail.any():
-        sl = (z[fail, -1] - z[fail, -1 - k]) / (vops[-1] - vops[-1 - k])
+        sl = ls_slope(z[fail][:, -1 - k:], vops[-1 - k:])
         v = vops[-1] + (z_target - z[fail, -1]) / np.where(sl > 0, sl, np.nan)
         out[fail] = np.where(v <= vops[-1] + EXT_MAX, v, np.nan)
     if cen.any():
-        sl = (z[cen, k] - z[cen, 0]) / (vops[k] - vops[0])
+        sl = ls_slope(z[cen][:, :k + 1], vops[:k + 1])
         v = vops[0] - (z[cen, 0] - z_target) / np.where(sl > 0, sl, np.nan)
         out[cen] = np.where(v >= vops[0] - EXT_MAX, v, vops[0] - EXT_MAX)
     return out
