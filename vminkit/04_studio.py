@@ -1275,6 +1275,8 @@ if _QT:
             cl.addLayout(col, 1)
             tr = QW.QHBoxLayout()
             self._basis_toggle(tr)
+            tr.addSpacing(10)
+            tr.addWidget(_btn("CSV 내보내기", self.save_point, "small"))
             cl.addLayout(tr)
             cl.setAlignment(tr, Qt.AlignmentFlag.AlignTop)
             lay.addWidget(card)
@@ -1487,6 +1489,8 @@ if _QT:
                 bad = self.engine.out_of_range(s, pts[n][1])
                 _badge(k["badge"], "warn" if bad else "ok", ("외삽: " + ", ".join(bad)) if bad else "학습 범위 안")
                 eff[n] = vlo if r["censored"] else r["vmin"]
+            self.last["pred"] = {"cond": dict(cond), "z": z_t, "basis": "Worst corner" if worst else "TT",
+                                 "pts": pts, "res": res, "corner": cr, "improve": self.improve}
             if "__chip__" in self.kpi:
                 k = self.kpi["__chip__"]
                 if any(not np.isfinite(v) for v in eff.values()):
@@ -1571,7 +1575,7 @@ if _QT:
             self._basis_toggle(row)
             row.addWidget(_btn("계산", self.run_sweep, "accent"))
             row.addStretch(1)
-            row.addWidget(_btn("CSV", self.save_sweep, "small"))
+            row.addWidget(_btn("CSV 내보내기", self.save_sweep, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sw.fig, "sweep"), "small"))
             self.sw_axis.currentTextChanged.connect(lambda *_: (self._sweep_defaults(), self._mark_stale_tabs()))
             self._sweep_defaults()
@@ -1679,7 +1683,7 @@ if _QT:
             self._field(row, "보기", self.mp_view, 160)
             row.addWidget(_btn("계산", self.run_map, "accent"))
             row.addStretch(1)
-            row.addWidget(_btn("CSV", self.save_map, "small"))
+            row.addWidget(_btn("CSV 내보내기", self.save_map, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_map.fig, "map"), "small"))
             # 둘째 줄: 그릴 범위 (학습 범위 밖도 가능 = 외삽), 절대 Vt 표시
             row2 = QW.QHBoxLayout()
@@ -1719,7 +1723,8 @@ if _QT:
             self._map_range_defaults()
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
-            self.mp_result = _lab("축 두 개를 고르고 [계산] 을 누르세요. 나머지 축은 왼쪽 값으로 고정됩니다.", wrap=True)
+            self.mp_result = _lab("", wrap=True)
+            self.mp_result.setVisible(False)
             cl.addWidget(self.mp_result)
             self.cv_map = Canvas((10, 5))
             cl.addWidget(self.cv_map, 1)
@@ -1771,7 +1776,8 @@ if _QT:
         def _mark_map_stale(self) -> None:
             self.dirty["map"] = True
             if "map" in self.last:
-                self.mp_result.setText("조건이 바뀌었습니다. [계산] 을 눌러 Contour 를 다시 그리세요.")
+                self.mp_result.setText("조건 변경됨 · [계산] 필요")
+                self.mp_result.setVisible(True)
                 self.mp_result.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
 
         def run_map(self) -> None:
@@ -1818,6 +1824,7 @@ if _QT:
             self.last["map_raw"] = raw            # 보정 전 평면 (보정을 안 쓰면 None)
             self.last["map_corner"] = (basis, cr, sets or {}, imp)
             self.mp_result.setStyleSheet("")
+            self.mp_result.setVisible(False)
             self._redraw_map()
 
         def _redraw_map(self) -> None:
@@ -1840,7 +1847,7 @@ if _QT:
             if key == "__chip__":
                 E = np.vstack(list(ext.values()))
                 V = np.where(np.isnan(E).any(axis=0), np.nan, np.max(np.where(np.isnan(E), -np.inf, E), axis=0))
-                title = "Vmin (read · write 중 큰 값)"
+                title = "Vmin (Read / Write max)"
             else:
                 if key not in res:
                     return
@@ -1913,10 +1920,9 @@ if _QT:
                 slope = (f"목표선 ±30 mV 안 기울기 |∇Vmin| 중앙 {np.median(gm[near]):.1f}, "
                          f"최대 {np.max(gm[near]):.1f} mV/mV.   " if near.any() else "")
                 if not self.dirty["map"]:
-                    self.mp_result.setText(
-                        f"<b>목표 {tgt:.3f} V 를 만족하는 면적: {frac:.0%}</b> (격자 {len(xs)}×{len(ys)}).   " + slope +
-                        f"색 범위 {vb[0]:g}~{vb[1]:g} V (진한 빨강 = {vb[1]:g} V 초과, 사실상 fail).   "
-                        f"학습 범위 밖(회색 점선 너머)은 외삽.   ★ = 현재 조건 (TT).")
+                    self.mp_result.setVisible(False)       # 그림 위 설명 없음 (요약 수치는 CSV 에)
+                self.last["map_stats"] = {"area_ok": float(frac), "slope_med": float(np.median(gm[near])) if near.any()
+                                          else float("nan")}
             # 학습 범위 밖 (외삽) 은 같은 방식으로 계산해 그리고, 경계만 가는 점선으로
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             if xs[0] < txl - 1e-9 or xs[-1] > txh + 1e-9 or ys[0] < tyl - 1e-9 or ys[-1] > tyh + 1e-9:
@@ -1961,7 +1967,7 @@ if _QT:
                         else f"NFET Vtsat = (PG+PD)/2  (mV)   [TT{rt} {o:.1f} + {a}]")
             ax.set_xlabel(lab(xa, ox))
             ax.set_ylabel(lab(ya, oy))
-            ax.set_title(f"{title}   (others fixed, target z = {z_t:.2f})", loc="left")
+            ax.set_title(title, loc="left")
             ax.set_xlim(xs[0] + ox, xs[-1] + ox)
             ax.set_ylim(ys[0] + oy, ys[-1] + oy)
             ax.grid(False)
@@ -2027,18 +2033,6 @@ if _QT:
                 handles.append(Line2D([], [], color=col, lw=1.4, ls=(0, (4, 3)), marker="s", mfc="white",
                                       label=f"Global corner{who}" + (f" @{t:g}°C" if t is not None else "")
                                             + f" (개선 {_fmt(imp, 2)} %)"))
-            if not self.dirty["map"]:
-                parts = []
-                for n in self.engine.slots:
-                    c = cr["worst_of"][n]
-                    v = cr["vmin"][n][cr["names"].index(c)]
-                    vlo = self.engine.vop_bounds()[0]
-                    vt = ("fail" if not np.isfinite(v) else f"≤ {vlo:g} V" if v <= vlo + 1e-9 else f"{v:.3f} V")
-                    parts.append(f"{self.engine.slots[n].title} {c} {vt}")
-                extra = "   현재 조건(★)의 worst corner: <b>" + ",  ".join(parts) + "</b>"
-                extra += ("   (box 숫자 = 그 corner 에서 read / write 중 나쁜 Vmin. map 은 기준과 상관없이 각 점 자체의 "
-                          "Vmin 이라 box 점의 색과 숫자가 같음.)")
-                self.mp_result.setText(self.mp_result.text() + extra + ("<br>" + "; ".join(notes) if notes else ""))
             return handles
 
         # ---- 민감도 ----
@@ -2055,7 +2049,7 @@ if _QT:
             self._field(row, "목표 Vmin (V)", self.sens_target, 66)
             row.addWidget(_btn("계산", self.run_sens, "accent"))
             row.addStretch(1)
-            row.addWidget(_btn("CSV", self.save_sens, "small"))
+            row.addWidget(_btn("CSV 내보내기", self.save_sens, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sens.fig, "sensitivity"), "small"))
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
@@ -2651,21 +2645,183 @@ if _QT:
             df.to_csv(p, index=False)
             self.set_status(f"저장: {p}", "ok")
 
-        def save_sweep(self) -> None:
-            if "sweep" not in self.last:
+        @staticmethod
+        def _write_tables(path: str, tables: List[Tuple[str, Any]]) -> None:
+            """여러 표를 CSV 하나에: 표 제목 줄, 표, 빈 줄. Excel 에서 한글이 깨지지 않게 utf-8-sig."""
+            import csv
+            import io
+            buf = io.StringIO()
+            for i, (title, df) in enumerate(tables):
+                if i:
+                    buf.write("\n")
+                if title:
+                    csv.writer(buf, lineterminator="\n").writerow([title])
+                df.to_csv(buf, index=False, float_format="%.4f")
+            Path(path).write_text(buf.getvalue(), encoding="utf-8-sig")
+
+        def _vcol(self, n: str) -> str:
+            return f"{self.engine.slots[n].title} Vmin (V)"
+
+        @staticmethod
+        def _vval(v: float) -> Any:
+            """CSV 값: Vmin (Vop 범위 밖은 외삽 추정값 그대로), 추정도 못 하면 'fail'."""
+            import numpy as np
+            return round(float(v), 4) if np.isfinite(v) else "fail"
+
+        def _vflag(self, v: float) -> str:
+            """Vmin 칸 표시: Vop 상한 초과(= 원래 빈칸, 외삽값으로 채움) / 하한 통과 / fail. 빈칸 = Vop 범위 안 계산값."""
+            import numpy as np
+            vlo, vhi = self.engine.vop_bounds()
+            if not np.isfinite(v):
+                return "fail"
+            return f"Vop>{vhi:g} 외삽" if v > vhi + 1e-9 else (f"≤{vlo:g}" if v <= vlo + 1e-9 else "")
+
+        def _filled(self, res) -> Any:
+            """CSV 용 Vmin: 계산값(하한 통과 = 하한) 그대로, 비어 있는(Vop 상한까지 미달) 칸만 외삽 추정값으로 채움."""
+            import numpy as np
+            from core.studio_engine import effective_vmin, extended_vmin
+            vb = self.engine.vop_bounds()
+            v = effective_vmin(res, vb)
+            return np.where(np.isnan(v), extended_vmin(res, vb), v)
+
+        def _flags(self, cols: Dict[str, Any], axis_out=None) -> List[str]:
+            """모드별 Vop 외삽 + 축(학습 범위) 외삽 → '외삽' 열 (예: 'Read Vop>0.8; 축')."""
+            import numpy as np
+            names = list(cols)
+            n = len(next(iter(cols.values()))) if cols else 0
+            out = []
+            for i in range(n):
+                parts = []
+                for nm in names:
+                    f = self._vflag(cols[nm][i])
+                    if f:
+                        parts.append(f"{self.engine.slots[nm].title.split(' ·')[0]} {f}")
+                if axis_out is not None and bool(np.asarray(axis_out)[i]):
+                    parts.append("축 외삽")
+                out.append("; ".join(parts))
+            return out
+
+        def _chip_ext(self, cols: Dict[str, Any]):
+            """모드별 (외삽 포함) Vmin 중 큰 값, 하나라도 fail 이면 NaN."""
+            import numpy as np
+            E = np.vstack([np.asarray(v, float) for v in cols.values()])
+            return np.where(np.isnan(E).any(axis=0), np.nan, np.max(np.where(np.isnan(E), -np.inf, E), axis=0))
+
+        def _cond_table(self, cond: Dict[str, float], skip=(), extra: Optional[Dict[str, Any]] = None):
+            import pandas as pd
+            rows = [{"항목": self._csv_axis(a), "값": v} for a, v in cond.items() if a not in skip]
+            for k, v in (extra or {}).items():
+                rows.append({"항목": k, "값": v})
+            return pd.DataFrame(rows)
+
+        @staticmethod
+        def _corner_filled(cr: Dict[str, Any]) -> Dict[str, Any]:
+            """corner Vmin: 계산값 그대로, 비어 있는 것만 외삽 추정값."""
+            import numpy as np
+            ext = cr.get("ext") or {}
+            return {n: np.where(np.isnan(v), ext.get(n, v), v) for n, v in cr["vmin"].items()}
+
+        def _corner_frame(self, cr: Dict[str, Any]):
+            """Global corner 표 (화면 표와 같은 모양): 행 = 모드 (+ Vmin), 열 = TT, corner..., Worst."""
+            import numpy as np
+            import pandas as pd
+            rows = []
+            wv = []
+            ext = self._corner_filled(cr)
+            for n, sl in self.engine.slots.items():
+                wc = cr["worst_of"][n]
+                w = ext[n][cr["names"].index(wc)]
+                wv.append(np.inf if np.isnan(w) else w)
+                row = {"": sl.title}
+                row.update({c: self._vval(v) for c, v in zip(cr["names"], ext[n])})
+                row["Worst"] = self._vval(w)
+                row["Worst corner"] = wc
+                row["비고"] = ", ".join(f"{c} {self._vflag(v)}" for c, v in zip(cr["names"], ext[n]) if self._vflag(v))
+                rows.append(row)
+            if len(self.engine.slots) > 1:
+                ch = np.where(np.isnan(cr["chip"]), self._chip_ext(ext), cr["chip"])
+                row = {"": "Vmin (Read / Write max)"}
+                row.update({c: self._vval(v) for c, v in zip(cr["names"], ch)})
+                mw = max(wv)
+                row["Worst"] = self._vval(mw if np.isfinite(mw) else np.nan)
+                row["Worst corner"] = ""
+                row["비고"] = ", ".join(f"{c} {self._vflag(v)}" for c, v in zip(cr["names"], ch) if self._vflag(v))
+                rows.append(row)
+            return pd.DataFrame(rows)
+
+        def save_point(self) -> None:
+            """현재 조건 Vmin 탭: 조건, 모드별 Vmin (±1σ), Global corner 표."""
+            if "pred" not in self.last:
+                self.set_status("먼저 [계산] 하세요", "warn")
                 return
-            p = self._save_csv("sweep CSV", "sweep.csv")
+            p = self._save_csv("현재 조건 Vmin CSV", "vmin_point.csv")
+            if not p:
+                return
+            import numpy as np
+            import pandas as pd
+            d = self.last["pred"]
+            vlo, vhi = self.engine.vop_bounds()
+            from core.studio_engine import _extend_vmin
+            rows = []
+            xv = {}
+            for n, r in d["res"].items():
+                # 계산값은 그대로, 비어 있는 경우만 Contour 와 같은 방식의 외삽 추정값으로 채운다
+                if r["censored"]:
+                    x = vlo
+                elif np.isfinite(r["vmin"]):
+                    x = float(r["vmin"])
+                else:   # 비어 있는(Vop 상한까지 미달) 경우만 외삽 추정값
+                    x = float(_extend_vmin(np.asarray(r["z"], float)[None], d["z"], np.asarray(r["vop"], float),
+                                           np.array([np.nan]), np.array([False]))[0])
+                xv[n] = x
+                lo_ok, hi_ok = np.isfinite(r["vmin_lo"]), np.isfinite(r["vmin_hi"])
+                in_rng = np.isfinite(r["vmin"]) and not r["censored"]
+                rows.append({"모드": self.engine.slots[n].title, "기준점": d["pts"][n][0],
+                             "Vmin (V)": self._vval(x),
+                             "−1σ (V)": self._vval(r["vmin_lo"]) if (in_rng and lo_ok) else "",
+                             "+1σ (V)": self._vval(r["vmin_hi"]) if (in_rng and hi_ok) else "",
+                             "비고": "; ".join(t for t in (self._vflag(x), ", ".join(
+                                 "축 외삽 " + a for a in self.engine.out_of_range(self.engine.slots[n], d["pts"][n][1])))
+                                 if t)})
+            if len(rows) > 1:
+                v = float(self._chip_ext({n: [x] for n, x in xv.items()})[0])
+                rows.append({"모드": "Vmin (Read / Write max)", "기준점": "", "Vmin (V)": self._vval(v),
+                             "비고": self._vflag(v)})
+            tables = [("조건", self._cond_table(d["cond"], extra={"기준": d["basis"], "목표 z": round(d["z"], 4),
+                                                                  "Global 개선 (%)": d["improve"],
+                                                                  "MC corner 보정": self.engine.corr_mode
+                                                                  if self.engine.has_correction() else "없음"})),
+                      ("Vmin", pd.DataFrame(rows))]
+            if d.get("corner") is not None:
+                tables.append(("Global corner Vmin (V)", self._corner_frame(d["corner"])))
+            self._write_tables(p, tables)
+            self.set_status(f"저장: {p}", "ok")
+
+        def save_sweep(self) -> None:
+            """단일축: 조건, 축 값별 모드 Vmin + Vmin (max)."""
+            if "sweep" not in self.last:
+                self.set_status("먼저 [계산] 하세요", "warn")
+                return
+            p = self._save_csv("단일축 CSV", "vmin_sweep.csv")
             if not p:
                 return
             import pandas as pd
             a, xs, res, chip = self.last["sweep"]
+            from core.studio_engine import extended_vmin
+            vb = self.engine.vop_bounds()
             df = pd.DataFrame({self._csv_axis(a): xs})
-            for n, r in res.items():
-                df[f"vmin_{n}_V"] = r.vmin
-                df[f"censored_{n}"] = r.censored
-            df["vmin_V"] = chip
-            df["basis"] = self.last.get("sweep_basis", "TT")
-            df.to_csv(p, index=False)
+            cols = {n: self._filled(r) for n, r in res.items()}   # 비어 있는 칸만 외삽 추정값
+            for n, v in cols.items():
+                df[self._vcol(n)] = [self._vval(x) for x in v]
+            if len(res) > 1:
+                df["Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
+            lo, hi = self.engine.axis_range(a)
+            df["비고"] = self._flags(cols, [(x < lo - 1e-9 or x > hi + 1e-9) for x in xs])
+            basis = self.last.get("sweep_basis", "TT")
+            self._write_tables(p, [("조건", self._cond_table(self.cond(), skip=(a,),
+                                                             extra={"기준": "TT" if basis == "TT" else "Worst corner",
+                                                                    "목표 z": round(self.z_target(), 4)})),
+                                   ("Vmin", df)])
             self.set_status(f"저장: {p}", "ok")
 
         @staticmethod
@@ -2676,10 +2832,11 @@ if _QT:
             return f"{axis_label(a)} [{a}]" + (f" ({u})" if u else "")
 
         def save_map(self) -> None:
-            """Contour 격자 그대로 (설정한 격자 수) 모든 점의 Vmin + Global corner 점들의 Vmin."""
+            """Contour: 조건, Global corner 표 (corner 위치 + Vmin), 격자 표 (설정한 격자 수, 점마다 Vmin)."""
             if "map" not in self.last:
+                self.set_status("먼저 Contour [계산] 하세요", "warn")
                 return
-            p = self._save_csv("Contour CSV", "contour.csv")
+            p = self._save_csv("Contour CSV", "vmin_contour.csv")
             if not p:
                 return
             import numpy as np
@@ -2691,50 +2848,51 @@ if _QT:
             ox, oy = ref.get(xa, 0.0), ref.get(ya, 0.0)
             cx, cy = self._csv_axis(xa), self._csv_axis(ya)
             XX, YY = np.meshgrid(xs, ys)
-            g = pd.DataFrame({"point": "grid", "model": "", cx: XX.ravel(), cy: YY.ravel()})
+            g = pd.DataFrame({cx: XX.ravel(), cy: YY.ravel()})
             if ref:
                 g[f"{cx} 절대값"] = XX.ravel() + ox
                 g[f"{cy} 절대값"] = YY.ravel() + oy
-            for n, r in res.items():
-                g[f"vmin_{n}_V"] = np.where(r.censored, vb[0], r.vmin)
+            # Vmin = 계산값 그대로, 비어 있는(Vop 상한까지 미달) 칸만 외삽 추정값으로 채움 (외삽 열에 표시)
+            cols = {n: self._filled(r) for n, r in res.items()}
+            for n, v in cols.items():
+                g[self._vcol(n)] = [self._vval(x) for x in v]
             if len(res) > 1:
-                g["vmin_V"] = chip_vmin(res, vb)[0]
-            for n, r in res.items():
-                g[f"vmin_{n}_extrapolated_V"] = extended_vmin(r, vb)   # Vop 범위 밖도 z 직선 연장 추정 (그림 값)
+                g["Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
             for n, r in (self.last.get("map_raw") or {}).items():         # 보정 전 (메인 모델 그대로)
-                g[f"vmin_{n}_uncorrected_V"] = np.where(r.censored, vb[0], r.vmin)
-            frames = [g]
+                g[f"{self.engine.slots[n].title} Vmin 보정 전 (V)"] = [self._vval(x) for x in self._filled(r)]
+            (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
+            g["비고"] = self._flags(cols, (XX.ravel() < txl - 1e-9) | (XX.ravel() > txh + 1e-9) |
+                                  (YY.ravel() < tyl - 1e-9) | (YY.ravel() > tyh + 1e-9))
+            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={"목표 z": round(z_t, 4)}))]
             _basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
+            n_c = 0
             if cr is not None:
-                # Global corner: 모델(모드)마다 자기 온도의 corner 파일 점 (sk 등 평면 밖 축 offset 포함 = corner 표 값)
+                # 모드마다 자기 corner 파일의 점 (화면 box 와 같은 점·같은 값)
                 k = max(0.0, 1.0 - imp / 100.0)
+                cf_v = self._corner_filled(cr)
+                cf_chip = np.where(np.isnan(cr["chip"]), self._chip_ext(cf_v), cr["chip"])
                 rows = []
-                for n, sl in self.engine.slots.items():
-                    offs = corners_for(sets, sl.mode, sl.temperature) or {}
-                    for c in ["TT"] + list(offs):
-                        if c not in cr["names"]:
-                            continue
-                        i = cr["names"].index(c)
-                        off = offs.get(c, {})
-                        x, y = cond[xa] + k * off.get(xa, 0.0), cond[ya] + k * off.get(ya, 0.0)
-                        row = {"point": f"corner {c}", "model": n, cx: x, cy: y,
-                               f"vmin_{n}_V": cr["vmin"][n][i]}
-                        if ref:
-                            row[f"{cx} 절대값"], row[f"{cy} 절대값"] = x + ox, y + oy
-                        if len(res) > 1:
-                            row["vmin_V"] = cr["chip"][i]        # 그 corner 에서 read / write 중 큰 값
-                        for a, v in off.items():
-                            if a not in (xa, ya):
-                                row[f"corner offset {a}"] = k * v
-                        rows.append(row)
-                frames.append(pd.DataFrame(rows))
-            df = pd.concat(frames, ignore_index=True, sort=False)
-            df["target_z"] = z_t
-            for a, v in cond.items():
-                if a not in (xa, ya):
-                    df[self._csv_axis(a)] = v
-            df.to_csv(p, index=False, float_format="%.6g")
-            self.set_status(f"저장: {p}  (격자 {len(xs)}×{len(ys)} + corner {len(df) - len(g)} 점)", "ok")
+                for c in cr["names"]:
+                    i = cr["names"].index(c)
+                    row: Dict[str, Any] = {"Corner": c}
+                    for n, sl in self.engine.slots.items():
+                        off = (corners_for(sets, sl.mode, sl.temperature) or {}).get(c, {})
+                        if "X" not in row:
+                            row["X"], row["Y"] = cond[xa] + k * off.get(xa, 0.0), cond[ya] + k * off.get(ya, 0.0)
+                        row[self._vcol(n)] = self._vval(cf_v[n][i])
+                    if len(self.engine.slots) > 1:
+                        row["Vmin (Read / Write max) (V)"] = self._vval(cf_chip[i])
+                    row["비고"] = self._flags({n: [cf_v[n][i]] for n in self.engine.slots})[0]
+                    rows.append(row)
+                cf = pd.DataFrame(rows).rename(columns={"X": cx, "Y": cy})
+                if ref:
+                    cf.insert(3, f"{cy} 절대값", cf[cy] + oy)
+                    cf.insert(3, f"{cx} 절대값", cf[cx] + ox)
+                tables.append((f"Global corner Vmin (Global 개선 {_fmt(imp, 2)} %)", cf))
+                n_c = len(cf)
+            tables.append((f"격자 Vmin ({len(xs)} x {len(ys)})", g))
+            self._write_tables(p, tables)
+            self.set_status(f"저장: {p}  (격자 {len(xs)}×{len(ys)} + corner {n_c} 점)", "ok")
 
         def save_sens(self) -> None:
             """민감도 CSV: tornado (축 양 끝 Vmin) + margin (목표 Vmin 까지 여유)."""
