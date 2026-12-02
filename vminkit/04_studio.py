@@ -1036,7 +1036,7 @@ if _QT:
                 b.clicked.connect(lambda _=False, k=key: self.set_basis(k))
                 grp.addButton(b)
                 bl.addWidget(b)
-            bt.setToolTip("왼쪽 패널 조건 그대로 (Global corner = TT)")
+            bt.setToolTip("TT: 설정 공정 point 의 Vmin")
             box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
             for b in (bt, bw):
                 b.setMinimumWidth(b.fontMetrics().horizontalAdvance(b.text()) + 30)
@@ -1056,7 +1056,8 @@ if _QT:
                     bw.setChecked(self.basis == "worst")
                     bw.setEnabled(bool(self.corner_sets))
                     bw.setToolTip(
-                        f"read = FSG, write = SFG corner 점 (Global 개선 {_fmt(self.improve, 2)} % 반영)"
+                        f"Worst corner: 공정 shift window 내 worst Vmin (Read FSG / Write SFG, "
+                        f"Global 개선 {_fmt(self.improve, 2)} %)"
                         if self.corner_sets else "corners.json 이 없어 쓸 수 없습니다 (왼쪽 Global corner → 열기…)")
                     alive.append((bt, bw))
                 except RuntimeError:       # 화면을 다시 만들며 지워진 버튼
@@ -1149,7 +1150,7 @@ if _QT:
             self._update_pending()
             try:
                 self._draw_strip(self.cond())
-                self.pred_title.setText("조건 한 점(point)의 Vmin   ·   조건이 바뀜 → 왼쪽 아래 [계산]")
+                self.pred_title.setText("Vmin   ·   조건 변경됨 → [계산]")
             except (AttributeError, RuntimeError):
                 pass
 
@@ -1253,7 +1254,7 @@ if _QT:
             cl.addWidget(pin, 0, Qt.AlignmentFlag.AlignTop)
             col = QW.QVBoxLayout()
             col.setSpacing(4)
-            self.pred_title = _lab("조건 한 점(point)에서의 Vmin", "h2")
+            self.pred_title = _lab("Vmin", "h2")
             col.addWidget(self.pred_title)
             self.pred_desc = _lab("", "muted", wrap=True)
             col.addWidget(self.pred_desc)
@@ -1280,7 +1281,7 @@ if _QT:
                 cl.addWidget(bar)
                 cl.addSpacing(6)
                 if n == "__chip__":
-                    title = "Vmin   (read · write 모두 만족)"
+                    title = "Vmin   (Read / Write max)"
                 else:
                     s = self.engine.slots[n]
                     title = s.title + (f"   ·   {s.temperature:g}°C" if s.temperature is not None else "")
@@ -1440,15 +1441,12 @@ if _QT:
             cr = self._draw_corners(cond, z_t)
             worst = self._by_mode() is not None
             if worst:
-                self.pred_title.setText("조건 한 점(point)의 Vmin   ·   Worst corner 기준")
-                self.pred_desc.setText(
-                    f"왼쪽 값을 TT 로 보고, read 는 FSG, write 는 SFG corner 점(모델 온도의 Vtsat 차이)에서 계산합니다 "
-                    f"(Global 개선 {_fmt(self.improve, 2)} % → corner 가 TT 쪽으로 그만큼 줄어듦). "
-                    f"Contour 탭의 ★ 가 TT 점입니다.")
+                self.pred_title.setText("Vmin   ·   Worst corner")
+                self.pred_desc.setText(f"공정 shift window 내 worst Vmin.  Read FSG / Write SFG  "
+                                       f"(Global 개선 {_fmt(self.improve, 2)} %)")
             else:
-                self.pred_title.setText("조건 한 점(point)의 Vmin   ·   TT 기준")
-                self.pred_desc.setText("왼쪽 패널의 값 그대로 한 점을 계산합니다 (Global corner = TT). "
-                                       "Contour 탭의 ★ 가 이 점입니다. 기준값과 다른 축만 강조해서 보여 줍니다.")
+                self.pred_title.setText("Vmin   ·   TT")
+                self.pred_desc.setText("설정 공정 point 의 Vmin.")
             pts = self._pred_points(cond, cr)
             res = {n: self.engine.curves(s, pts[n][1], z_t) for n, s in self.engine.slots.items()}
             self.last["curves"] = res
@@ -1461,16 +1459,16 @@ if _QT:
                 k["val"].setObjectName("kpibad" if fail else "kpi")
                 _repolish(k["val"])
                 if r["censored"]:
-                    k["sub"].setText(f"가장 낮은 Vop {vlo:g} V 에서 이미 목표 z 를 넘음")
+                    k["sub"].setText(f"Vop {vlo:g} V 에서 통과 (하한)")
                 elif fail:
-                    k["sub"].setText(f"Vop {vhi:g} V 까지 목표 z 를 못 넘음")
+                    k["sub"].setText(f"Vop {vhi:g} V 까지 미달 (fail)")
                 else:
                     lo = r["vmin_lo"] if np.isfinite(r["vmin_lo"]) else vlo
                     hi = r["vmin_hi"]
                     ht = f"{hi:.3f}" if np.isfinite(hi) else f">{vhi:g}"
-                    k["sub"].setText(f"모델 불확도 ±1σ   {lo:.3f} ~ {ht} V")
+                    k["sub"].setText(f"±1σ  {lo:.3f} ~ {ht} V")
                 if worst:
-                    k["sub"].setText(f"worst corner = <b>{pts[n][0]}</b>   ·   " + k["sub"].text())
+                    k["sub"].setText(f"<b>{pts[n][0]}</b>   ·   " + k["sub"].text())
                 bad = self.engine.out_of_range(s, pts[n][1])
                 _badge(k["badge"], "warn" if bad else "ok", ("외삽: " + ", ".join(bad)) if bad else "학습 범위 안")
                 eff[n] = vlo if r["censored"] else r["vmin"]
