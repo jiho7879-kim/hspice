@@ -14,10 +14,12 @@ corner 마다 local 조건 20개(Sobol) x Vop 에서 실측해 잔차를 만든�
 
 (cn, pu) 평면에서 보정 가중치 (TT = 원점 = 보정 0):
     t     = q·c / |c|²             corner 방향으로 얼마나 갔나 (corner 에서 1)
-    perp  = |q - t c| / |c|         corner 방향에서 옆으로 벗어난 정도
-    w     = clip(t, 0, 1) · exp(-½ (perp / width)²)
-→ TT 에서 0, corner 에서 1, TT→corner 직선 위에서는 거리에 비례 (Global 개선 % 로 corner box 가
-  줄면 보정도 같은 비율로 준다), 옆으로 멀어지면 0 으로 사라진다. corner 너머(t > 1)는 1 로 고정.
+    ramp  = t²(1+d)/(t+d) (t>0), 0 (t≤0), d = 0.25   TT 에서 0 이고 기울기도 0, corner 에서 1, 그 너머는 직선
+    w     = ramp 를 corner 끼리 섞어 각 corner 위치에서 정확히 1 / 다른 corner 0 이 되게 (작은 선형계)
+→ 평면 전체에서 매끈하다 (꺾임 없음). 예전 방식(clip(t,0,1)·exp(-½(perp/width)²))은 corner 방향으로 좁은
+  능선 + t=0, t=1 에서 꺾임이 있어서, 사선으로 곧게 떨어지는 Vmin 등고선이 corner 방향을 지나며 V 자로
+  꺾였다. 지금 방식은 잔차가 Vop 에 따라 상수면 곧은 등고선이 곧은 채로 남는다 (기울기만 바뀜).
+  Global 개선 % 로 corner 가 TT 쪽으로 줄면 보정도 그 위치의 ramp 값만큼 준다.
 mu += Σ w_i r_mu_i,  sigma *= exp(Σ w_i r_lsg_i).
 """
 from __future__ import annotations
@@ -86,16 +88,28 @@ class CornerResidual:
         return r_mu, r_ls
 
 
-def corner_weight(cn: np.ndarray, pu: np.ndarray, off: Dict[str, float],
-                  width: float = DEFAULT_WIDTH) -> np.ndarray:
+RAMP_D = 0.25
+
+
+def _ramp(t: np.ndarray) -> np.ndarray:
+    """0 (t ≤ 0) → 1 (t = 1) → 직선 (t > 1). t = 0 에서 값·기울기 모두 0 이라 꺾이지 않는다."""
+    t = np.asarray(t, float)
+    tp = np.maximum(t, 0.0)
+    return tp * tp * (1.0 + RAMP_D) / (tp + RAMP_D)
+
+
+def _proj(cn: np.ndarray, pu: np.ndarray, off: Dict[str, float]) -> np.ndarray:
     c = np.array([off.get("cn", 0.0), off.get("pu", 0.0)], float)
     c2 = float(c @ c)
     if c2 <= 0:
         return np.zeros_like(np.asarray(cn, float))
-    q = np.column_stack([np.asarray(cn, float), np.asarray(pu, float)])
-    t = q @ c / c2
-    perp = np.linalg.norm(q - t[:, None] * c[None, :], axis=1) / np.sqrt(c2)
-    return np.clip(t, 0.0, 1.0) * np.exp(-0.5 * (perp / width) ** 2)
+    return (np.asarray(cn, float) * c[0] + np.asarray(pu, float) * c[1]) / c2
+
+
+def corner_weight(cn: np.ndarray, pu: np.ndarray, off: Dict[str, float],
+                  width: float = DEFAULT_WIDTH) -> np.ndarray:
+    """corner 하나만 볼 때의 가중치 (TT 0, corner 1, 매끈). width 는 예전 파일 호환용 (쓰지 않음)."""
+    return _ramp(_proj(cn, pu, off))
 
 
 class CornerCorrection:
@@ -112,14 +126,20 @@ class CornerCorrection:
         self.info = info or {}
 
     def weights(self, X: np.ndarray) -> np.ndarray:
-        """(N, n_corner) 가중치 (합이 1 을 넘으면 1 로 나눔)."""
+        """(N, n_corner) 가중치. corner 마다 ramp(투영) 을 구한 뒤, corner 위치에서 자기 1 / 남 0 이 되게 섞는다
+        (FSG·SFG 처럼 정반대 방향이면 섞을 필요 없이 그대로)."""
         ix = {a: i for i, a in enumerate(self.model_axes)}
         cn = X[:, ix["cn"]] if "cn" in ix else np.zeros(len(X))
         pu = X[:, ix["pu"]] if "pu" in ix else np.zeros(len(X))
-        W = np.column_stack([corner_weight(cn, pu, c.offset, self.width) for c in self.corners]) \
-            if self.corners else np.zeros((len(X), 0))
-        s = W.sum(axis=1, keepdims=True)
-        return np.where(s > 1.0, W / np.maximum(s, 1e-12), W)
+        if not self.corners:
+            return np.zeros((len(X), 0))
+        R = np.column_stack([corner_weight(cn, pu, c.offset) for c in self.corners])
+        # A[j, i] = corner i 의 ramp 를 corner j 위치에서 → W = R A⁻¹ 이면 corner j 에서 W = e_j
+        A = np.array([[float(corner_weight(np.array([cj.offset.get("cn", 0.0)]), np.array([cj.offset.get("pu", 0.0)]),
+                                           ci.offset)[0]) for ci in self.corners] for cj in self.corners])
+        if np.allclose(A, np.eye(len(A))) or np.linalg.cond(A) > 1e6:
+            return R
+        return R @ np.linalg.inv(A)
 
     def apply(self, X: np.ndarray, mu: np.ndarray, sigma: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """X: (N, d+1) 모델 입력, mu / sigma (N,) V → 보정된 (mu, sigma)."""
@@ -134,7 +154,7 @@ class CornerCorrection:
         dmu = np.zeros(len(X))
         dls = np.zeros(len(X))
         for k, c in enumerate(self.corners):
-            on = W[:, k] > 1e-6
+            on = np.abs(W[:, k]) > 1e-6
             if not on.any():
                 continue
             L = np.column_stack([X[on, ix[a]] if a in ix else np.full(on.sum(), _nominal(a))

@@ -158,7 +158,7 @@ def main():
                     s0, s1 = abs(np.log(sg0[0] / (ts * bs))), abs(np.log(sg1[0] / (ts * bs)))
                     assert e1 < 1.5e-3 and e1 < e0, (corner, loc, vop, e0, e1)
                     assert s1 < 0.03 and s1 < s0 + 1e-3, (corner, loc, vop, s0, s1)
-        # TT 에서는 그대로, corner 의 반에서는 보정도 반, 옆(FFG 쪽)으로 멀면 거의 0
+        # TT 에서는 그대로, corner 의 반에서는 보정도 ramp(0.5) 만큼 (매끈한 가중치), 옆(FFG 쪽)으로 멀면 거의 0
         X, _ = at(0, 0, 0, {"lpu": 1, "l_com": 1}, 0.6)
         mu0, _, sg0, _ = surr.predict(X, with_std=False)
         mu1, sg1 = corr.apply(X, mu0, sg0)
@@ -168,7 +168,14 @@ def main():
         Xh, _ = at(0.5 * o["cn"], 0.5 * o["sk"], 0.5 * o["pu"], {"lpu": 1, "l_com": 1}, 0.6)
         mc_, _ = corr.apply(Xc, np.zeros(1), np.ones(1))
         mh_, _ = corr.apply(Xh, np.zeros(1), np.ones(1))
-        assert abs(mh_[0] - 0.5 * mc_[0]) < 1e-9, (mh_, mc_)
+        from core.corner_correction import _ramp
+        assert abs(mh_[0] - float(_ramp(np.array([0.5]))[0]) * mc_[0]) < 2e-4, (mh_, mc_)
+        # 가중치는 평면에서 매끈 (TT 를 지나는 선, corner 를 지나는 선에서 꺾이지 않음): 2차 차분이 작다
+        tt = np.linspace(-1.5, 2.5, 401)
+        Xl = np.vstack([at(t * o["cn"], 0, t * o["pu"], {"lpu": 1, "l_com": 1}, 0.6)[0] for t in tt])
+        wl = corr.weights(Xl)[:, 0]
+        d2 = np.abs(np.diff(wl, 2)) / (tt[1] - tt[0]) ** 2
+        assert d2.max() < 12.0, d2.max()
         w = corr.weights(at(-36, 0, -44, {"lpu": 1, "l_com": 1}, 0.6)[0])
         assert w.max() < 0.2, w
     print("OK test_corner_mc")
