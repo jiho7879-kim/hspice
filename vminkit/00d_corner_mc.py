@@ -24,8 +24,8 @@
     (섞으면 01_extract 가 학습 데이터로 읽는다).
 
 보정 (fit) — 02_train 이 끝난 모델이 있어야 한다
-  - corner 위치(cn, sk, pu)는 00c_corners 의 corners.json 에서 읽는다. mode 의 온도와 같은 파일
-    (00c_corners/T125/corners.json 등)을 먼저 찾고 없으면 00c_corners/corners.json (25 °C).
+  - corner 위치(cn, sk, pu)는 00c_corners/corners.json (25 °C) 에서 읽는다. corners.per_temperature 가
+    true 면 mode 온도의 파일(00c_corners/T125/corners.json 등)을 먼저 쓴다.
   - 잔차 = 실측 - 예측 (mu, log sigma), Vop 마다 평균 → "vop" 보정 (논문 방식)
   - local 축에 따라 잔차가 달라지면 작은 GP 를 더한다 ("gp"). 조건 단위 leave-one-out CV 에서
     vop 보다 10 % 이상 좋을 때만 쓴다. 사용자가 고를 것은 없다 (자동).
@@ -253,7 +253,8 @@ def find_corners_json(cfg: Dict[str, Any], mode: str) -> Tuple[Path, List[str]]:
     t = cfg["modes"][mode].get("temperature_C")
     root = Path(cfg["work_dir"]) / "00c_corners"
     warns = []
-    if t is not None:
+    from core.pipeline import per_temperature
+    if t is not None and per_temperature(cfg):      # 기본은 25 °C corner 위치 하나 (corners.per_temperature)
         p = root / tag(t) / "corners.json"
         if p.is_file():
             return p, warns

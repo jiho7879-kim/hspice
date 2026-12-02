@@ -125,9 +125,9 @@ def main():
 
         # 3) 보정
         make_model(work / "02_train" / "read" / "model.pkl", rng)
-        (work / "00c_corners" / "T125").mkdir(parents=True)
-        (work / "00c_corners" / "T125" / "corners.json").write_text(json.dumps(
-            {"temperature_C": 125, "reference": "TT", "corners": OFF}))
+        (work / "00c_corners").mkdir(parents=True)
+        (work / "00c_corners" / "corners.json").write_text(json.dumps(
+            {"temperature_C": 25, "reference": "TT", "corners": OFF}))
         cmc.main(["fit", "--config", str(cp)])
         md = (work / "00d_corner_mc" / "read" / "fit_read.md").read_text(encoding="utf-8")
         print(md)
