@@ -70,7 +70,7 @@ python vminkit/00_gen_decks.py --config vminkit/configs/my_node.json            
 - template 의 `#이름#` 을 바꾼다. 값의 출처:
   - `deck_template.values`: 노드 공통 고정값 (라이브러리, 코너, 모델명, 사이즈, NFIN, OFFSET_*, MC 횟수 ...)
   - `modes.<mode>.values`: mode 별 값 (`TEMP` 등)
-  - 덱마다 코드가 채움: `VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD}`(조건), `VDDA`(= Vop x (1 − CPL%))
+  - 덱마다 코드가 채움: `VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD}`(조건), `VDDA`(= Vop)
   - 값을 `"=VOP"` 로 적으면 그 덱의 Vop 가 들어간다 (예: `VWL`, `VBL`).
 - 멈추는 경우: template 에 있는데 값이 없는 이름, 아직 `"TODO"` 인 값, 채운 뒤에도 남은 `#이름`
   (`#OFFSET_TEMP)` 처럼 `#` 짝이 안 맞는 오타 포함).
@@ -78,11 +78,12 @@ python vminkit/00_gen_decks.py --config vminkit/configs/my_node.json            
   로 넣는다 (read·write 둘 다). 9D 와 다른 난수열이라 9D 조건은 논문과 그대로다. `range` 를 `null` 로 두면 1.0.
   `one_fraction`(기본 0.2) 만큼의 조건은 정확히 1.0 으로 고정해서 assist 없는 기준 데이터를 반드시 포함한다.
 - 11번째 축 `cpl` (cell power lowering, write assist, %): `doe.cpl.modes`(기본 write) 의 덱만 조건마다
-  `doe.cpl.range`(기본 0~20 %) 안에서 뽑고, 덱의 `#VDDA# = Vop x (1 − CPL/100)` 로 넣는다. 다른 mode 는 0 (VDDA = Vop).
+  `doe.cpl.range`(기본 0~20 %) 안에서 뽑아 셀 전원만 `VDDA = Vop x (1 − CPL/100)` 로 낮춘다. 다른 mode 는 0.
+  `#VDDA#` 는 `.param VOP` 정의에도 쓰여 그대로 두고, `.param VDDA` 줄의 `#OFFSET_VDDA#` 만
+  (설정 OFFSET_VDDA − Vop x CPL/100) 으로 바꾼다 (VOP · VWL · VBL 줄의 #OFFSET_VDDA# 는 그대로).
+  `.param VDDA` 줄에 `#OFFSET_VDDA#` 가 없으면 멈춘다.
   VWL 은 그대로 Vop x wl_ratio. 9D · wl_ratio 와 다른 난수열이라 기존 조건은 그대로다. `zero_fraction`(기본 0.2)
   만큼은 정확히 0. `range` 를 `null` 로 두면 CPL 없음. 자리표시자 template 방식에서만 된다.
-  주의: include 에서 `.param VOP` 도 `#VDDA#` 로 정의되어 있으면 덱 안의 VOP 도 같이 낮아진다 (Vop 값 자체는
-  conditions 표에 생성 값으로 남아 추출 / 학습은 정상). 셀 전원만 낮추려면 VOP 정의를 확인할 것.
 - 덱 이름은 `deck_name` (기본 `{metric}_{prefix}-{no}_{vop}V.in`, 예: `SNMR_TT-17_0.6V.in`).
 - (예전 방식) `template` 대신 `template_dir` 을 주면 Vop별 template 의 `.param X = '(A) + B'` 에서 A 를 바꾼다.
 - 조건은 논문과 같은 방식이다: 9D, 2000 조건, numpy PCG64, (cn, pu) 사분면 가중

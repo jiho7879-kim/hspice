@@ -268,7 +268,11 @@ def test_cpl():
             txt = (sim / r["deck_file"]).read_text()
             vdda = r["vop"] * (1 - r["cpl"] / 100)
             assert abs(r["VDDA"] - vdda) < 1e-6
-            assert f".param VDDA='({vdda:.6g}) + (0)'" in txt, (vdda, txt[-300:])
+            drop = round(0 - r["vop"] * r["cpl"] / 100, 9)
+            want = f".param VDDA='({r['vop']:g}) + ({drop:.10g})'" if r["cpl"] else f".param VDDA='({r['vop']:g}) + (0)'"
+            assert want in txt, (want, txt[-400:])                                # 셀 전원 VDDA 만 낮춘다
+            assert f".param VOP='({r['vop']:g}) + (0)'" in txt                       # VOP 는 그대로
+            assert f".param VBL='({r['vop']:g}) + (0)'" in txt
             assert f".param VWL='({r['vop'] * r['wl_ratio']:.6g}) + (0)'" in txt    # VWL 은 Vop 기준 그대로
         for d in sim.glob("*.in"):
             body = "\n".join(f"{i + 1} {0.1 + 0.001 * i:.6e} -40 1" for i in range(50))
@@ -278,6 +282,14 @@ def test_cpl():
         m = ds.merge(cond, left_on="deck", right_on=cond["deck_file"].str[:-3], suffixes=("", "_gen"))
         assert len(m) == len(cond) and np.allclose(m["cpl"], m["cpl_gen"]) and np.allclose(m["vop"], m["vop_gen"])
         assert ds["cond_id"].nunique() == 12
+        # '.param VDDA' 줄에 #OFFSET_VDDA# 가 없으면 CPL 을 넣을 수 없어 멈춘다
+        (tmp / "include.param.tpl").write_text(INCLUDE.replace(".param VDDA='(#VDDA#) + (#OFFSET_VDDA#)'",
+                                                               ".param VDDA='(#VDDA#)'"))
+        try:
+            gen.main(["--config", str(cp), "--limit", "2", "--force"])
+            raise AssertionError("CPL 자리 없이 통과")
+        except SystemExit as e:
+            assert "OFFSET_VDDA" in str(e), e
     print(f"  CPL: write 덱 VDDA = Vop x (1 - CPL%) (2000개 중 {(c == 0).sum()}개 0 %), read 0, 01_extract 까지 일치")
 
 
