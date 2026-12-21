@@ -67,6 +67,9 @@ def load_dataset(cfg: Dict[str, Any], mode: str, exclude: Optional[str]):
     if "wl_ratio" not in df.columns:  # wl_ratio 이전에 뽑은 데이터셋
         df["wl_ratio"] = 1.0
         notes.append("데이터셋에 wl_ratio 열이 없어 1.0 으로 채움")
+    if "cpl" not in df.columns:  # CPL 이전에 뽑은 데이터셋
+        df["cpl"] = 0.0
+        notes.append("데이터셋에 cpl 열이 없어 0 으로 채움 (CPL 없음)")
 
     if exclude:
         ex = pd.read_csv(exclude) if exclude.endswith(".csv") else \
@@ -172,7 +175,7 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "node": cfg["node"], "mode": mode, "metric": m["metric"],
         "temperature_C": m.get("temperature_C"),
         "axes": cols, "vop_col": len(cols) - 1, "constant_axes": const,
-        "units": {"x": "cn/sk/pu mV, 나머지 배율, wl_ratio = VWL/VDDA, vop V", "y": "V"},
+        "units": {"x": "cn/sk/pu mV, 나머지 배율, wl_ratio = VWL/Vop, cpl % (VDDA = Vop x (1 - cpl/100)), vop V", "y": "V"},
         "ranges": {c: [float(X[tr, j].min()), float(X[tr, j].max())] for j, c in enumerate(cols)},
         "vops": sorted(float(v) for v in np.unique(X[:, -1])),
         "z_target": cfg["z_target"], "yield_target": cfg["yield_target"],

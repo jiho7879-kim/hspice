@@ -12,7 +12,10 @@ from typing import Dict, List, Tuple
 AXES: List[str] = ["cn", "sk", "pu", "lpu", "l_com", "l_sk", "mpu", "m_com", "m_sk"]
 # 10번째 축: read/write assist 평가용 VWL / VDDA(=VOP) 비율. 덱의 VWL = Vop x wl_ratio.
 WL_AXIS = "wl_ratio"
-MODEL_AXES: List[str] = AXES + [WL_AXIS]
+# 11번째 축: CPL (cell power lowering, write assist). 셀 전원을 Vop 보다 CPL % 낮춘다: 덱의 VDDA = Vop x (1 - CPL/100).
+# write 덱에만 쓰고 read 덱은 0 (VDDA = Vop). VWL 은 그대로 Vop x wl_ratio.
+CPL_AXIS = "cpl"
+MODEL_AXES: List[str] = AXES + [WL_AXIS, CPL_AXIS]
 
 # (deck family, 값이 없을 때 기본값)
 _FAMILIES = {
@@ -50,6 +53,12 @@ def deck_to_axes(row: Dict[str, object], vth_unit: str = "V") -> Tuple[Dict[str,
         wl = 1.0
         warns.append("VWL 또는 VOP 없음 → wl_ratio = 1")
 
+    vdda = row.get("VDDA")
+    cpl = (1.0 - float(vdda) / float(vop)) * 100.0 if (vdda not in (None, "") and vop) else 0.0  # type: ignore[arg-type]
+    if not -1e-6 <= cpl < 60.0:      # VDDA 가 식(VOP*... 등)이라 숫자로 못 읽은 경우
+        warns.append(f"VDDA/VOP 로 구한 CPL {cpl:.1f} % 가 이상함 → cpl = 0")
+        cpl = 0.0
+
     out = {
         "cn": (vpg + vpd) / 2, "sk": (vpg - vpd) / 2, "pu": vpu,
         "lpu": lpu, "l_com": (lpg + lpd) / 2, "l_sk": (lpg - lpd) / 2,
@@ -57,4 +66,5 @@ def deck_to_axes(row: Dict[str, object], vth_unit: str = "V") -> Tuple[Dict[str,
     }
     res = {k: round(v, _ROUND) + 0.0 for k, v in out.items()}
     res[WL_AXIS] = round(wl, 4) + 0.0
+    res[CPL_AXIS] = round(cpl, 3) + 0.0
     return res, warns

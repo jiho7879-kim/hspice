@@ -77,6 +77,8 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     df = pd.read_csv(ds)
     if "wl_ratio" not in df.columns:
         df["wl_ratio"] = 1.0
+    if "cpl" not in df.columns:
+        df["cpl"] = 0.0
     split = pd.read_csv(mdir / "split.csv")
     ho_decks = set(split.loc[split["split"] == "holdout", "deck"].astype(str))
     ho = df[df["deck"].astype(str).isin(ho_decks)].copy()
@@ -117,7 +119,8 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         b_, cb = vmin_from_z((mp / sp)[None], zt, vops)
         c_, _ = vmin_from_z((mp / st)[None], zt, vops)     # mu 만 예측값 → mu 오차의 몫
         d_, _ = vmin_from_z((mt / sp)[None], zt, vops)     # sigma 만 예측값 → sigma 오차의 몫
-        vrows.append({"cond_id": cid, "wl_ratio": float(g["wl_ratio"].iloc[0]), "n_vop": len(g),
+        vrows.append({"cond_id": cid, "wl_ratio": float(g["wl_ratio"].iloc[0]),
+                      "cpl": float(g["cpl"].iloc[0]), "n_vop": len(g),
                       "vmin_true": a_[0], "vmin_pred": b_[0], "censored": bool(ca[0]),
                       "pred_censored": bool(cb[0]), "vmin_mu_only": c_[0], "vmin_sigma_only": d_[0],
                       "sigma_true_by_vop": " ".join(f"{x:.2f}" for x in st),
@@ -140,6 +143,7 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
     band = scored & (vm["vmin_true"] <= 0.7)
     one = scored & (np.abs(vm["wl_ratio"] - 1) < 1e-9)
     assist = scored & ~(np.abs(vm["wl_ratio"] - 1) < 1e-9)
+    cpl_on = scored & (vm["cpl"] > 1e-9)
     res = {
         "node": cfg["node"], "mode": mode, "tag": a.tag, "metric": meta["metric"],
         "model": str(mdir / MODEL_FILE), "z_target": zt,
@@ -155,6 +159,7 @@ def evaluate_mode(cfg: Dict[str, Any], mode: str, a) -> None:
         "vmin_conditions_band_0p7": int(band.sum()),
         "vmin_rmse_mV_wl1": r(vm.loc[one, "err_mV"].to_numpy()), "n_wl1": int(one.sum()),
         "vmin_rmse_mV_wl_assist": r(vm.loc[assist, "err_mV"].to_numpy()), "n_wl_assist": int(assist.sum()),
+        "vmin_rmse_mV_cpl": r(vm.loc[cpl_on, "err_mV"].to_numpy()), "n_cpl": int(cpl_on.sum()),
         "vmin_rmse_mV_mu_error_only": r(e_mu), "vmin_rmse_mV_sigma_error_only": r(e_sg),
         "vmin_conditions_pred_fail": int(pred_fail.sum()),
         "sigma_col": sc, "by_vop": by_vop,
@@ -220,6 +225,7 @@ def write_report(res: Dict[str, Any], meta: Dict[str, Any], path: Path, vm=None)
         f"| Vmin RMSE, Vmin ≤ 0.7 V | {f(res['vmin_rmse_mV_band_0p7'])} mV ({res['vmin_conditions_band_0p7']}조건) |",
         f"| Vmin RMSE, wl_ratio = 1 | {f(res['vmin_rmse_mV_wl1'])} mV ({res['n_wl1']}조건) |",
         f"| Vmin RMSE, wl_ratio < 1 | {f(res['vmin_rmse_mV_wl_assist'])} mV ({res['n_wl_assist']}조건) |",
+        f"| Vmin RMSE, CPL > 0 | {f(res['vmin_rmse_mV_cpl'])} mV ({res['n_cpl']}조건) |",
         "",
         f"점수에서 뺀 조건: censored {res['vmin_conditions_censored']}개 (가장 낮은 Vop 에서 이미 목표 z 초과), "
         f"fail {res['vmin_conditions_fail']}개 (가장 높은 Vop 에서도 미달).",

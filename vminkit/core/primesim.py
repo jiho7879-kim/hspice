@@ -292,6 +292,11 @@ def parse_in_deck(path: str | Path) -> dict:
         row["VOP"] = _paren_sum(params["VOP"])
     if "VWL" in params:  # vminkit: wl_ratio = VWL / VOP
         row["VWL"] = _paren_sum(params["VWL"])
+    if "VDDA" in params:  # vminkit: cpl = (1 - VDDA / VOP) x 100
+        try:
+            row["VDDA"] = _paren_sum(params["VDDA"])
+        except (ValueError, TypeError):
+            pass
     tmatch = re.search(r"^\s*\.temp\s+(.+)$", text, flags=re.MULTILINE | re.IGNORECASE)
     if tmatch:
         row["temp"] = _paren_sum(tmatch.group(1).strip().strip("'\""))

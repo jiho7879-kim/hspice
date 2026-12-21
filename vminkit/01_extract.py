@@ -32,7 +32,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from core.axes import MODEL_AXES as AXES  # noqa: E402  (9D + wl_ratio)
+from core.axes import MODEL_AXES as AXES  # noqa: E402  (9D + wl_ratio + cpl)
 from core.config import ConfigError, load_config  # noqa: E402
 from core.worker import process_deck  # noqa: E402
 
@@ -150,6 +150,8 @@ def apply_conditions(df, cfg: Dict[str, Any], m: Dict[str, Any], name: str) -> L
         return out
     hit = df["deck"].isin(c.index)
     print(f"[{name}] 축 값: {', '.join(str(f) for f in files)} 에서 {int(hit.sum())}/{len(df)}개 덱")
+    if "cpl" not in c.columns:      # CPL 이전에 만든 conditions 표 = CPL 없는 덱 (VDDA = Vop)
+        c = c.assign(cpl=0.0)
     cols = [a for a in AXES if a in c.columns]
     diff_count = {}
     for a in cols:
@@ -286,6 +288,8 @@ def write_report(df, iss, name: str, m: Dict[str, Any], cfg: Dict[str, Any], pat
         if len(good) else "- MC 표본 수: -",
         f"- wl_ratio (VWL/VOP): {good['wl_ratio'].min():.3f} ~ {good['wl_ratio'].max():.3f}"
         if len(good) else "- wl_ratio: -",
+        f"- cpl (%, VDDA = Vop x (1 - cpl/100)): {good['cpl'].min():.2f} ~ {good['cpl'].max():.2f}"
+        if len(good) else "- cpl: -",
         f"- 목표 z (참고): {cfg['z_target']:.4f}",
         "",
         "## Vop별 요약 (mV)",

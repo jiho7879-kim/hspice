@@ -40,9 +40,10 @@ AXIS_INFO: Dict[str, Tuple[str, str]] = {
     "m_sk": ("PD,PG Mobility skew", "x"),
     "wl_ratio": ("WLUD  (VWL / VDD)", "x"),
     "nbl": ("NBL  (write assist)", "%"),
+    "cpl": ("CPL  (write assist)", "%"),
 }
 # assist 축: 화면에서 따로 묶는다
-ASSIST_AXES = ("wl_ratio", "nbl")
+ASSIST_AXES = ("wl_ratio", "nbl", "cpl")
 
 # 모델에 없는 가상 축. NBL(negative bitline, write assist) 은 학습 데이터에 없고 계산으로 반영한다:
 #   write 의 z = (mu + Vop × NBL%) / sigma      (read 에는 영향 없음)
@@ -328,6 +329,12 @@ class ModelSlot:
     corr_note: str = ""       # 보정 상태 한 줄 (없음 / 읽기 실패 / 다른 모델용 등) — GUI 에 그대로 표시
 
     @property
+    def fixed(self) -> Dict[str, float]:
+        """학습 데이터에서 한 값으로 고정된 축 (예: read 모델의 cpl = 0, CPL 은 write 덱에만).
+        이 모델은 그 축의 영향을 모르므로 예측 때 항상 학습값을 넣고, Vmin 에 영향 없는 축으로 본다."""
+        return {a: lo for a, (lo, hi) in self.ranges.items() if a in self.axes and hi - lo <= 1e-12}
+
+    @property
     def mode(self) -> str:
         return str(self.meta.get("mode", self.name))
 
@@ -556,7 +563,7 @@ class Engine:
         """이 축이 이 모델의 Vmin 에 영향을 주는가."""
         if axis in VIRTUAL_AXES:
             return slot.mode in VIRTUAL_AXES[axis]["modes"]
-        return axis in slot.axes
+        return axis in slot.axes and axis not in slot.fixed
 
     def axis_range(self, axis: str) -> Tuple[float, float]:
         """학습 데이터 범위. 모델끼리 다르면 넓은 쪽 (각 모델의 외삽 여부는 따로 표시)."""
@@ -606,7 +613,7 @@ class Engine:
     def out_of_range(self, slot: ModelSlot, cond: Dict[str, float]) -> List[str]:
         bad = []
         for a in slot.axes:
-            if a in slot.ranges and a in cond:
+            if a in slot.ranges and a in cond and a not in slot.fixed:
                 lo, hi = slot.ranges[a]
                 tol = 1e-9 * max(1.0, abs(hi - lo))
                 if cond[a] < lo - tol or cond[a] > hi + tol:
@@ -620,11 +627,14 @@ class Engine:
         cols = list(slot.meta["axes"])
         vc = int(slot.meta.get("vop_col", len(cols) - 1))
         idx = {a: i for i, a in enumerate(cond_axes)}
+        fixed = slot.fixed
         n, nv = len(conds), len(vops)
         X = np.empty((n * nv, len(cols)))
         for j, c in enumerate(cols):
             if j == vc:
                 X[:, j] = np.tile(vops, n)
+            elif c in fixed:  # 학습 때 한 값뿐인 축 (read 의 cpl 등): 조건과 상관없이 그 값
+                X[:, j] = fixed[c]
             elif c in idx:
                 X[:, j] = np.repeat(conds[:, idx[c]], nv)
             else:  # 이 모델에만 있는 축이 조건에 없으면 기준값

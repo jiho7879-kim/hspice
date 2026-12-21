@@ -87,6 +87,8 @@ def main():
         surr, meta2 = Surrogate.load(out / "model.pkl")
         assert meta2["dataset_sha256_16"] == meta["dataset_sha256_16"]
         ho = df[df["cond_id"].isin(split[split["split"] == "holdout"]["cond_id"])]
+        ho = ho.assign(cpl=0.0)          # CPL 이전 데이터셋 (cpl 열 없음) → 02_train 이 0 으로 채움
+        assert meta["ranges"]["cpl"] == [0.0, 0.0] and "cpl" in meta["constant_axes"]
         X = ho[MODEL_AXES + ["vop"]].to_numpy(float)
         mu, mu_sd, sg, _ = surr.predict(X)
         err_mu = np.sqrt(np.mean((mu * 1e3 - ho["mu_mV"]) ** 2))

@@ -4,7 +4,8 @@
 값의 출처 (뒤에 오는 것이 앞의 것을 덮는다):
   1. deck_template.values            노드 공통 고정값 (라이브러리, 코너, MC 횟수, 사이즈, OFFSET_* ...)
   2. modes.<mode>.values             mode 별 고정값 (TEMP 등)
-  3. 덱마다 자동으로 채우는 값        VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD}, VDDA(=Vop),
+  3. 덱마다 자동으로 채우는 값        VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD},
+                                     VDDA(= Vop x (1 - CPL%), 11번째 축, CPL 0 이면 Vop),
                                      VWL(= Vop x wl_ratio, 10번째 축)
 값을 문자열 "=VOP" 로 적으면 그 덱의 Vop 가 들어간다 (예: VBL 을 Vop 에 맞출 때).
 
@@ -75,10 +76,10 @@ def split_keys(include: str, mode_tpl: str, values: Dict[str, Any]) -> Tuple[Lis
     return sorted(need - have), sorted(have - need)
 
 
-def auto_values(params: Dict[str, str], vop: float, vwl: float) -> Dict[str, Any]:
-    """core.doe.deck_params 결과(문자열) + Vop + VWL → 자동 채움 값."""
+def auto_values(params: Dict[str, str], vop: float, vwl: float, vdda: Any = None) -> Dict[str, Any]:
+    """core.doe.deck_params 결과(문자열) + Vop + VWL (+ VDDA, 없으면 Vop) → 자동 채움 값."""
     out: Dict[str, Any] = dict(params)
-    out["VDDA"] = f"{vop:g}"
+    out["VDDA"] = f"{vop:g}" if vdda is None else f"{float(vdda):.6g}"
     out["VWL"] = f"{vwl:.6g}"
     return out
 

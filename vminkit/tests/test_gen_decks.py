@@ -31,7 +31,7 @@ def load(name, path):
 
 gen = load("gen_decks", ROOT / "00_gen_decks.py")
 extract = load("extract", ROOT / "01_extract.py")
-from core.doe import DEFAULT_DOE, generate_conditions, generate_wl_ratio, iter_decks  # noqa: E402
+from core.doe import DEFAULT_DOE, generate_conditions, generate_cpl, generate_wl_ratio, iter_decks  # noqa: E402
 
 TEMPLATE = """* 6T SRAM {metric} MC  TT-1  {vop}V
 .temp '({temp}) +(0)'
@@ -238,10 +238,54 @@ def test_placeholder():
         print("  TODO 값, '#' 짝 오타 모두 멈춤")
 
 
+def test_cpl():
+    """CPL (write assist): write 덱만 VDDA = Vop x (1 - CPL%), read 는 0. 9D · wl_ratio 는 그대로."""
+    assert (generate_cpl(DEFAULT_DOE, "read") == 0).all()
+    c = generate_cpl(DEFAULT_DOE, "write")
+    assert 0 <= c.min() and c.max() <= 20 and 350 <= (c == 0).sum() <= 450, ((c == 0).sum(), c.max())
+    with tempfile.TemporaryDirectory() as t:
+        tmp = Path(t)
+        (tmp / "include.param.tpl").write_text(INCLUDE)
+        (tmp / "bwrm.tpl").write_text(SNMR.replace("snmr_diagonal", "bwrm"))
+        sim = tmp / "sim"
+        cfg = json.load(open(ROOT / "configs" / "example_node.json", encoding="utf-8"))
+        cfg["work_dir"] = str(tmp / "work")
+        cfg["deck_template"]["include"] = str(tmp / "include.param.tpl")
+        vals = cfg["deck_template"]["values"]
+        for k, v in list(vals.items()):
+            if v == "TODO":
+                vals[k] = "lib.l" if k == "SPICE_LIB" else ("tt" if k == "CORNER" else 1)
+        cfg["modes"] = {"write": cfg["modes"]["write"]}
+        cfg["modes"]["write"].update(template=str(tmp / "bwrm.tpl"), deck_out_dir=str(sim), sim_dirs=[str(sim)])
+        cp = tmp / "node.json"
+        cp.write_text(json.dumps(cfg))
+        gen.main(["--config", str(cp), "--limit", "12"])
+        cond = pd.read_csv(sim / "conditions_write.csv")
+        assert "cpl" in cond and "VDDA" in cond
+        assert (cond.groupby("deck_no")["cpl"].nunique() == 1).all()        # 같은 조건은 모든 Vop 에서 같은 CPL
+        assert (cond["cpl"] > 0).any()
+        for _, r in cond.iterrows():
+            txt = (sim / r["deck_file"]).read_text()
+            vdda = r["vop"] * (1 - r["cpl"] / 100)
+            assert abs(r["VDDA"] - vdda) < 1e-6
+            assert f".param VDDA='({vdda:.6g}) + (0)'" in txt, (vdda, txt[-300:])
+            assert f".param VWL='({r['vop'] * r['wl_ratio']:.6g}) + (0)'" in txt    # VWL 은 Vop 기준 그대로
+        for d in sim.glob("*.in"):
+            body = "\n".join(f"{i + 1} {0.1 + 0.001 * i:.6e} -40 1" for i in range(50))
+            d.with_suffix(".mt0").write_text("$DATA1\n.TITLE 'x'\nindex bwrm temper alter#\n" + body + "\n")
+        extract.main(["--config", str(cp)])
+        ds = pd.read_csv(tmp / "work" / "01_extract" / "dataset_write.csv")
+        m = ds.merge(cond, left_on="deck", right_on=cond["deck_file"].str[:-3], suffixes=("", "_gen"))
+        assert len(m) == len(cond) and np.allclose(m["cpl"], m["cpl_gen"]) and np.allclose(m["vop"], m["vop_gen"])
+        assert ds["cond_id"].nunique() == 12
+    print(f"  CPL: write 덱 VDDA = Vop x (1 - CPL%) (2000개 중 {(c == 0).sum()}개 0 %), read 0, 01_extract 까지 일치")
+
+
 if __name__ == "__main__":
     test_paper_equivalence()
     test_wl_one()
     test_n_cond_prefix()
     test_roundtrip()
     test_placeholder()
+    test_cpl()
     print("OK test_gen_decks")
