@@ -70,13 +70,19 @@ python vminkit/00_gen_decks.py --config vminkit/configs/my_node.json            
 - template 의 `#이름#` 을 바꾼다. 값의 출처:
   - `deck_template.values`: 노드 공통 고정값 (라이브러리, 코너, 모델명, 사이즈, NFIN, OFFSET_*, MC 횟수 ...)
   - `modes.<mode>.values`: mode 별 값 (`TEMP` 등)
-  - 덱마다 코드가 채움: `VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD}`(조건), `VDDA`(= Vop)
+  - 덱마다 코드가 채움: `VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD}`(조건), `VDDA`(= Vop x (1 − CPL%))
   - 값을 `"=VOP"` 로 적으면 그 덱의 Vop 가 들어간다 (예: `VWL`, `VBL`).
 - 멈추는 경우: template 에 있는데 값이 없는 이름, 아직 `"TODO"` 인 값, 채운 뒤에도 남은 `#이름`
   (`#OFFSET_TEMP)` 처럼 `#` 짝이 안 맞는 오타 포함).
 - 10번째 축 `wl_ratio`: 조건마다 `doe.wl_ratio.range`(기본 0.8~1.0) 안에서 뽑고, 덱의 `VWL = Vop x wl_ratio`
   로 넣는다 (read·write 둘 다). 9D 와 다른 난수열이라 9D 조건은 논문과 그대로다. `range` 를 `null` 로 두면 1.0.
   `one_fraction`(기본 0.2) 만큼의 조건은 정확히 1.0 으로 고정해서 assist 없는 기준 데이터를 반드시 포함한다.
+- 11번째 축 `cpl` (cell power lowering, write assist, %): `doe.cpl.modes`(기본 write) 의 덱만 조건마다
+  `doe.cpl.range`(기본 0~20 %) 안에서 뽑고, 덱의 `#VDDA# = Vop x (1 − CPL/100)` 로 넣는다. 다른 mode 는 0 (VDDA = Vop).
+  VWL 은 그대로 Vop x wl_ratio. 9D · wl_ratio 와 다른 난수열이라 기존 조건은 그대로다. `zero_fraction`(기본 0.2)
+  만큼은 정확히 0. `range` 를 `null` 로 두면 CPL 없음. 자리표시자 template 방식에서만 된다.
+  주의: include 에서 `.param VOP` 도 `#VDDA#` 로 정의되어 있으면 덱 안의 VOP 도 같이 낮아진다 (Vop 값 자체는
+  conditions 표에 생성 값으로 남아 추출 / 학습은 정상). 셀 전원만 낮추려면 VOP 정의를 확인할 것.
 - 덱 이름은 `deck_name` (기본 `{metric}_{prefix}-{no}_{vop}V.in`, 예: `SNMR_TT-17_0.6V.in`).
 - (예전 방식) `template` 대신 `template_dir` 을 주면 Vop별 template 의 `.param X = '(A) + B'` 에서 A 를 바꾼다.
 - 조건은 논문과 같은 방식이다: 9D, 2000 조건, numpy PCG64, (cn, pu) 사분면 가중
@@ -99,7 +105,8 @@ python vminkit/01_extract.py --config vminkit/configs/my_node.json --workers 8
 
 - 덱(`*.in`)의 `.param` 에서 VTMSKEW / VTSLSKEW / MOMSKEW (PG·PD·PU), VOP, `.temp` 를 읽어
   논문 9D 축(cn, sk, pu, lpu, l_com, l_sk, mpu, m_com, m_sk)으로 바꾸고, `VWL / VOP` 를 10번째 축
-  `wl_ratio` 로 저장한다 (덱에 VWL 이 없으면 1.0).
+  `wl_ratio` 로 저장한다 (덱에 VWL 이 없으면 1.0). `cpl` 은 conditions 표 값 (표가 없으면 (1 − VDDA/VOP) x 100,
+  CPL 이전 표면 0).
 - read: `{stem}.md0`(.dc 해석 결과)의 `snmr_diagonal` MC 표본에서 mu / sigma / median / n.
 - write: `{stem}.mt0`(.tran 해석 결과)의 `bwrm_min`(= min(bwrm_1, bwrm_2)) MC 표본에서 같은 통계.
   (a0/a1 두 파일로 나뉜 경우는 `min_left_right` 로 index 를 맞춰 min 을 취한다.)
@@ -187,6 +194,8 @@ python vminkit/04_studio.py                                             # 화면
   - WLUD (read assist) = 모델 입력축 `wl_ratio` (VWL / VDD). read·write 둘 다에 학습된 대로 반영된다.
   - NBL (write assist, %) = 학습 데이터에 없는 가상 축. write 의 z = (μ + Vop × NBL%) / σ, read 에는 영향 없음.
     단순 계산이라 학습 범위 / 외삽 표시가 없다 (슬라이더 폭 0~20 % 는 조작용).
+  - CPL (write assist, %) = 모델 입력축 `cpl` (VDDA = Vop x (1 − CPL)). write 모델에만 학습된 대로 반영.
+    read 모델은 학습 데이터가 cpl = 0 하나뿐이라 (학습값 하나로 고정된 축) 항상 0 으로 넣고 영향 없음으로 본다.
     두 축 모두 sweep / Contour 축으로 고를 수 있다.
 - Global corner: `work_dir/00c_corners/corners.json` (00c 단계가 25°C 에서 뽑은 TT 대비 FFG/SSG/FSG/SFG 의
   Vtsat 차이, cn·sk·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
@@ -211,7 +220,7 @@ python vminkit/04_studio.py                                             # 화면
     corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).
     공정 조건 detail 줄은 표시하지 않는다 (Vop 곡선을 크게).
   - 단일축: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
-  - Assist 평가: 세로 WLUD (위 = 1.00), 가로 NBL (왼쪽 = 0 %), 1 % 격자에서 목표 Vmin pass(파랑) / fail(진회색)
+  - Assist 평가: 세로 WLUD (위 = 1.00), 가로 NBL 또는 CPL 선택 (왼쪽 = 0 %), 1 % 격자에서 목표 Vmin pass(파랑) / fail(진회색)
     heatmap. 기준 [TT | Worst corner], 보기 Vmin(모드 max) 또는 모드 하나, WLUD 하한·NBL 상한 입력,
     셀 Vmin(mV) 표시, CSV (격자별 Vmin + pass). 목표만 바꾸면 다시 계산 없이 다시 그린다.
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.

@@ -50,7 +50,7 @@ def make_model(path: Path, rng) -> None:
         c = dict(cn=rng.uniform(-60, 60), sk=rng.uniform(-20, 20), pu=rng.uniform(-60, 60),
                  lpu=rng.uniform(0.7, 1.3), l_com=rng.uniform(0.7, 1.3), l_sk=rng.uniform(-0.075, 0.075),
                  mpu=rng.uniform(0.7, 1.3), m_com=rng.uniform(0.7, 1.3), m_sk=rng.uniform(-0.075, 0.075),
-                 wl_ratio=1.0 if i % 5 == 0 else rng.uniform(0.8, 1.0))
+                 wl_ratio=1.0 if i % 5 == 0 else rng.uniform(0.8, 1.0), cpl=0.0)
         for v in VOPS:
             X.append([c[a] for a in MODEL_AXES] + [v])
             Y.append(truth(c, v))
@@ -144,7 +144,7 @@ def main():
 
         def at(cn, sk, pu, loc, vop):
             c = dict(cn=cn, sk=sk, pu=pu, lpu=loc["lpu"], l_com=loc["l_com"], l_sk=0.0, mpu=1.0, m_com=1.0,
-                     m_sk=0.0, wl_ratio=1.0)
+                     m_sk=0.0, wl_ratio=1.0, cpl=0.0)
             return np.array([[c[a] for a in MODEL_AXES] + [vop]]), c
 
         # 실측 조건이 아닌 local 조건에서도 corner 에서 실제 값에 가까워야 한다

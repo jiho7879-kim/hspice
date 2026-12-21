@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterator, List, Tuple
 
 import numpy as np
 
-from .axes import AXES, MODEL_AXES, WL_AXIS
+from .axes import AXES, CPL_AXIS, MODEL_AXES, WL_AXIS
 
 # 논문 값. 사분면 key 는 "cn부호,pu부호" (+ = 느린 쪽).
 DEFAULT_DOE: Dict[str, Any] = {
@@ -41,12 +41,18 @@ DEFAULT_DOE: Dict[str, Any] = {
     # range 를 null 로 두면 모든 덱이 1.0 (VWL = Vop, 논문과 같은 덱).
     # one_fraction: 조건의 이 비율만큼은 정확히 1.0 (assist 없는 기준 데이터를 반드시 포함)
     "wl_ratio": {"range": [0.8, 1.0], "decimals": 3, "one_fraction": 0.2},
+    # 11번째 축 CPL (cell power lowering, write assist, %). 덱의 VDDA = Vop x (1 - CPL/100).
+    # modes 에 있는 mode 의 덱만 (기본 write). 나머지 mode 는 모두 0 (VDDA = Vop).
+    # 9D · wl_ratio 와 다른 난수열(seed + 300)이라 기존 조건은 그대로. range 를 null 로 두면 모든 덱 0.
+    # zero_fraction: 조건의 이 비율만큼은 정확히 0 (CPL 없는 기준 데이터를 반드시 포함)
+    "cpl": {"range": [0.0, 20.0], "decimals": 2, "zero_fraction": 0.2, "modes": ["write"]},
     # 조건은 항상 n_design 개 설계(논문 2000)에서 앞 n_cond 개를 쓴다. 그래서 n_cond 를 2000 → 1000 으로
     # 줄여도 앞 1000 개(TT-1 ~ TT-1000)는 2000 개일 때와 같은 조건이다 (= 00_gen_decks --limit 1000,
     # budget_curve 가 평가한 덱과 같음). 이미 돌린 덱·결과를 그대로 쓸 수 있다.
     "n_design": 2000,
 }
 WL_SEED_OFFSET = 200
+CPL_SEED_OFFSET = 300
 
 INT_AXES = ("cn", "sk", "pu")
 
@@ -161,10 +167,39 @@ def generate_wl_ratio(doe: Dict[str, Any], mode: str) -> np.ndarray:
     return out[:n_use]
 
 
+def cpl_enabled(doe: Dict[str, Any], mode: str) -> bool:
+    c = doe.get("cpl") or {}
+    return bool(c.get("range")) and mode in (c.get("modes") or ["write"])
+
+
+def generate_cpl(doe: Dict[str, Any], mode: str) -> np.ndarray:
+    """조건마다 CPL (%). 같은 조건이면 모든 Vop 에서 같은 값. CPL 을 안 쓰는 mode 는 0."""
+    n_use = int(doe["n_cond"])
+    if not cpl_enabled(doe, mode):
+        return np.zeros(n_use)
+    c = doe["cpl"]
+    lo, hi = float(c["range"][0]), float(c["range"][1])
+    if not 0.0 <= lo <= hi < 100.0:
+        raise ValueError(f"cpl.range 는 0 ≤ lo ≤ hi < 100 (%) 이어야 합니다: {c['range']}")
+    n = design_size(doe)
+    seed = int(doe["seeds"][mode]) + CPL_SEED_OFFSET
+    u = _unit(n, 1, seed, doe["method"])[:, 0]
+    out = np.round(lo + (hi - lo) * u, int(c.get("decimals", 2)))
+    frac = float(c.get("zero_fraction") or 0.0)
+    if not 0.0 <= frac <= 1.0:
+        raise ValueError(f"cpl.zero_fraction 은 0~1 이어야 합니다: {frac}")
+    k = int(round(n * frac))
+    if k:
+        idx = np.random.default_rng(seed + 1).choice(n, size=k, replace=False)
+        out[idx] = 0.0
+    return out[:n_use] + 0.0
+
+
 def iter_decks(doe: Dict[str, Any], mode: str) -> Iterator[Dict[str, Any]]:
     """(Vop, 조건) 마다 한 레코드. 바깥 루프 Vop, 번호는 Vop 마다 start 부터 다시."""
     cond = generate_conditions(doe, mode)
     wl = generate_wl_ratio(doe, mode)
+    cp = generate_cpl(doe, mode)
     for v in doe["vops"]:
         for i in range(len(cond)):
             no = int(doe["start"]) + i
@@ -174,6 +209,8 @@ def iter_decks(doe: Dict[str, Any], mode: str) -> Iterator[Dict[str, Any]]:
                 rec[c] = int(cond[i, j]) if c in INT_AXES else round(float(cond[i, j]), 2) + 0.0
             rec[WL_AXIS] = float(wl[i]) + 0.0
             rec["VWL"] = round(float(v) * rec[WL_AXIS], 6)
+            rec[CPL_AXIS] = float(cp[i]) + 0.0
+            rec["VDDA"] = round(float(v) * (1.0 - rec[CPL_AXIS] / 100.0), 6)
             yield rec
 
 

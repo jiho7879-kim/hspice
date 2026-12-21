@@ -41,7 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core.axes import AXES, MODEL_AXES, WL_AXIS  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
-from core.doe import (deck_params, generate_conditions, generate_wl_ratio, iter_decks,  # noqa: E402
+from core.doe import (cpl_enabled, deck_params, generate_conditions, generate_cpl, generate_wl_ratio, iter_decks,  # noqa: E402
                       replace_params, set_vwl)
 from core import template as tpl_mod  # noqa: E402
 
@@ -105,6 +105,9 @@ def gen_mode(cfg: Dict[str, Any], name: str, limit: Optional[int], preview: bool
     if m.get("template"):
         return gen_mode_placeholder(cfg, name, limit, preview, force)
     doe = cfg["doe"]
+    if cpl_enabled(doe, name):
+        raise SystemExit(f"[{name}] CPL(doe.cpl) 은 #VDDA# 자리표시자 template 방식(modes.{name}.template)에서만 됩니다.\n"
+                         f"  → 예전 template_dir 방식이면 doe.cpl.modes 에서 {name} 을 빼거나 cpl.range 를 null 로")
     vth_unit = cfg["deck"]["vth_unit"]
     per_vop = "{vop}" in m["template_glob"]
     tmpl = find_templates(m, doe, name)
@@ -140,7 +143,7 @@ def gen_mode(cfg: Dict[str, Any], name: str, limit: Optional[int], preview: bool
     names = set()
     with open(map_path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["deck_file", "deck_no", "vop"] + MODEL_AXES + ["VWL"])
+        w.writerow(["deck_file", "deck_no", "vop"] + MODEL_AXES + ["VWL", "VDDA"])
         for rec in iter_decks(doe, name):
             if limit is not None and rec["deck_no"] >= doe["start"] + limit:
                 continue
@@ -151,7 +154,7 @@ def gen_mode(cfg: Dict[str, Any], name: str, limit: Optional[int], preview: bool
             names.add(fn)
             (out_dir / fn).write_text(render(texts[rec["vop"]], rec, vth_unit, src.name, per_vop),
                                       encoding="utf-8")
-            w.writerow([fn, rec["deck_no"], rec["vop"]] + [rec[c] for c in MODEL_AXES] + [rec["VWL"]])
+            w.writerow([fn, rec["deck_no"], rec["vop"]] + [rec[c] for c in MODEL_AXES] + [rec["VWL"], rec["VDDA"]])
             n_written += 1
     print(f"[{name}] 덱 {n_written}개 → {out_dir.resolve()} ({time.time() - t0:.0f}s)")
     write_report(cfg, name, out_dir, n_written, tmpl, limit)
@@ -192,7 +195,7 @@ def _placeholder_setup(cfg: Dict[str, Any], name: str):
 def _placeholder_deck(inc: str, tpl: str, values: Dict[str, Any], rec: Dict[str, Any],
                       vth_unit: str, src: str) -> str:
     v = dict(values)
-    v.update(tpl_mod.auto_values(deck_params(rec, vth_unit), rec["vop"], rec["VWL"]))
+    v.update(tpl_mod.auto_values(deck_params(rec, vth_unit), rec["vop"], rec["VWL"], rec.get("VDDA")))
     sep = "" if inc.endswith("\n") else "\n"
     return tpl_mod.fill(inc + sep + tpl, v, rec["vop"], src)
 
@@ -235,7 +238,7 @@ def gen_mode_placeholder(cfg: Dict[str, Any], name: str, limit: Optional[int], p
     names = set()
     with open(map_path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(["deck_file", "deck_no", "vop"] + MODEL_AXES + ["VWL"])
+        w.writerow(["deck_file", "deck_no", "vop"] + MODEL_AXES + ["VWL", "VDDA"])
         for rec in iter_decks(doe, name):
             if limit is not None and rec["deck_no"] >= doe["start"] + limit:
                 continue
@@ -245,7 +248,7 @@ def gen_mode_placeholder(cfg: Dict[str, Any], name: str, limit: Optional[int], p
             names.add(fn)
             (out_dir / fn).write_text(
                 _placeholder_deck(inc, tpl, values, rec, vth_unit, tpl_path.name), encoding="utf-8")
-            w.writerow([fn, rec["deck_no"], rec["vop"]] + [rec[c] for c in MODEL_AXES] + [rec["VWL"]])
+            w.writerow([fn, rec["deck_no"], rec["vop"]] + [rec[c] for c in MODEL_AXES] + [rec["VWL"], rec["VDDA"]])
             n_written += 1
     print(f"[{name}] 덱 {n_written}개 → {out_dir.resolve()} ({time.time() - t0:.0f}s)")
     write_report(cfg, name, out_dir, n_written, {"include": inc_path, "template": tpl_path}, limit)
@@ -253,7 +256,7 @@ def gen_mode_placeholder(cfg: Dict[str, Any], name: str, limit: Optional[int], p
 
 def write_report(cfg, name, out_dir: Path, n_written: int, tmpl, limit) -> None:
     doe = cfg["doe"]
-    cond = np.column_stack([generate_conditions(doe, name), generate_wl_ratio(doe, name)])
+    cond = np.column_stack([generate_conditions(doe, name), generate_wl_ratio(doe, name), generate_cpl(doe, name)])
     rep_dir = Path(cfg["work_dir"]) / STEP_DIR
     rep_dir.mkdir(parents=True, exist_ok=True)
     lines = [
@@ -266,7 +269,8 @@ def write_report(cfg, name, out_dir: Path, n_written: int, tmpl, limit) -> None:
         f"- 조건 {doe['n_cond']}개 x Vop {len(doe['vops'])}개, method {doe['method']}, "
         f"seed {doe['seeds'][name]}",
         f"- 조건 지문(checksum, 9D): {float(cond[:, :9].sum()):.6f}  (같은 설정이면 항상 같은 값)",
-        f"- wl_ratio (VWL/VDDA): {doe.get('wl_ratio')}",
+        f"- wl_ratio (VWL/Vop): {doe.get('wl_ratio')}",
+        f"- cpl (VDDA = Vop x (1 - CPL%)): {doe.get('cpl') if cpl_enabled(doe, name) else '사용 안 함 (0 %, VDDA = Vop)'}",
         "",
         "## template",
         "",

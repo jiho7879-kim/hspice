@@ -170,7 +170,7 @@ class CornerCorrection:
 
 
 def _nominal(axis: str) -> float:
-    return 0.0 if axis in ("cn", "sk", "pu", "l_sk", "m_sk") else 1.0
+    return 0.0 if axis in ("cn", "sk", "pu", "l_sk", "m_sk", "cpl") else 1.0
 
 
 def load_correction(path: str | Path) -> CornerCorrection:

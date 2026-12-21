@@ -39,7 +39,7 @@ def truth(mode, c, vop):
         mu = 0.25 * vop - 0.0006 * c["cn"] + 0.0004 * c["pu"] - 0.08 * (1 - c["wl_ratio"]) - 0.02
         sg = 0.012 * (0.7 + 0.5 * c["l_com"]) * (1.1 - 0.2 * vop)
     else:
-        mu = 0.30 * vop + 0.0005 * c["cn"] - 0.0007 * c["pu"] - 0.04
+        mu = 0.30 * vop + 0.0005 * c["cn"] - 0.0007 * c["pu"] - 0.04 + 0.0015 * c["cpl"]   # CPL 은 write 를 돕는다
         sg = 0.014 * (0.7 + 0.5 * c["lpu"]) * (1.15 - 0.25 * vop)
     return mu, sg
 
@@ -50,7 +50,8 @@ def make_model(mode, out_dir: Path, rng) -> None:
         c = dict(cn=rng.uniform(-60, 60), sk=rng.uniform(-20, 20), pu=rng.uniform(-60, 60),
                  lpu=rng.uniform(0.7, 1.3), l_com=rng.uniform(0.7, 1.3), l_sk=rng.uniform(-0.075, 0.075),
                  mpu=rng.uniform(0.7, 1.3), m_com=rng.uniform(0.7, 1.3), m_sk=rng.uniform(-0.075, 0.075),
-                 wl_ratio=1.0 if i % 5 == 0 else rng.uniform(0.8, 1.0))  # 00_gen_decks 처럼 일부는 1.0
+                 wl_ratio=1.0 if i % 5 == 0 else rng.uniform(0.8, 1.0),  # 00_gen_decks 처럼 일부는 1.0
+                 cpl=0.0 if (mode == "read" or i % 5 == 1) else rng.uniform(0.0, 20.0))  # CPL 은 write 덱만
         for v in VOPS:
             X.append([c[a] for a in MODEL_AXES] + [v])
             Y.append(truth(mode, c, v))
@@ -99,6 +100,18 @@ def main() -> None:
         load_model(found[0], cache=False, log=msgs.append)
         assert all("계산" in m for m in msgs), msgs
         assert eng.axes() == MODEL_AXES + ["nbl"]
+        # CPL: read 모델은 학습값 0 하나뿐 → read 에는 영향 없음, write 만
+        rs, ws_ = eng.slots["read_all"], eng.slots["write_all"]
+        assert rs.fixed == {"cpl": 0.0} and "cpl" not in ws_.fixed
+        assert not eng.applies(rs, "cpl") and eng.applies(ws_, "cpl")
+        c0 = {a: eng.default_value(a) for a in eng.axes()}
+        c1 = dict(c0, cpl=15.0)
+        sw = eng.sweep(c0, "cpl", np.array([0.0, 15.0]), Z)
+        rv = sw["read_all"]
+        assert np.allclose(rv.vmin[:1], rv.vmin[1:], atol=1e-9, equal_nan=True) and rv.censored[0] == rv.censored[1]   # read 무관
+        wv = sw["write_all"].vmin
+        assert wv[1] < wv[0] - 0.02, wv                                       # write 는 좋아짐
+        assert eng.out_of_range(rs, c1) == []
         assert eng.vop_bounds() == (0.4, 0.8)
         cond = {a: eng.default_value(a) for a in eng.axes()}
         assert cond["cn"] == 0 and cond["lpu"] == 1 and cond["wl_ratio"] == 1 and cond["nbl"] == 0, cond
@@ -341,6 +354,23 @@ def assist_ok(win, wait) -> None:
     assert win.last["assist_pass"][1] == 0.5
     win.as_vals.setChecked(True)
     assert len(win.cv_as.fig.axes[0].texts) == 21 * 21
+    win.as_vals.setChecked(False)
+    # 가로축 CPL: write 학습 축 (read 는 영향 없음), 상한 기본 = 학습 상한
+    assert [win.as_x.itemData(i) for i in range(win.as_x.count())] == ["nbl", "cpl"]
+    assert win.as_x.itemText(1) == "CPL"
+    win.as_x.setCurrentText("cpl")
+    assert win.as_nbl_hi.text() == str(int(round(win.engine.axis_range("cpl")[1]))), win.as_nbl_hi.text()
+    win.as_nbl_hi.setText("10")
+    win.run_assist()
+    assert wait(lambda: not win.busy and win.last.get("assist_x") == "cpl")
+    ws, ns, res, cond, z_t, basis = win.last["assist"]
+    assert len(ns) == 11 and ns[-1] == 10
+    r = res["read_all"].vmin.reshape(len(ws), len(ns))
+    assert np.allclose(np.nan_to_num(r - r[:, :1]), 0)                     # read 는 CPL 방향으로 같다
+    w = np.nan_to_num(res["write_all"].vmin.reshape(len(ws), len(ns)), nan=9.0)
+    assert (w[:, -1] <= w[:, 0] + 1e-9).all()                               # write 는 CPL 로 좋아짐
+    assert win.cv_as.fig.axes[0].get_xlabel() == "CPL (%)"
+    win.as_x.setCurrentText("nbl")
 
 
 def gui_smoke(found) -> None:
