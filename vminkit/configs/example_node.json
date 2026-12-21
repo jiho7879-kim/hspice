@@ -73,10 +73,10 @@
         "write"
       ]
     },
-    "_cpl": "11번째 축: CPL (cell power lowering, write assist, %). 덱의 #VDDA# = Vop x (1 - CPL/100). modes 의 덱만 (기본 write), 나머지 mode 는 0 (VDDA = Vop). zero_fraction: 조건 중 이 비율만큼은 정확히 0 (CPL 없는 기준). range 를 null 로 두면 CPL 없음."
+    "_cpl": "11번째 축: CPL (cell power lowering, write assist, %). 셀 전원 VDDA = Vop x (1 - CPL/100): '.param VDDA' 줄의 #OFFSET_VDDA# 에만 -Vop x CPL% 를 넣는다 (#VDDA# 와 VOP·VWL·VBL 은 그대로). modes 의 덱만 (기본 write), 나머지 mode 는 0 (VDDA = Vop). zero_fraction: 조건 중 이 비율만큼은 정확히 0 (CPL 없는 기준). range 를 null 로 두면 CPL 없음."
   },
   "deck_template": {
-    "_comment": "사내 include.param.tpl + snmr/bwrm template 방식. 덱 = include(채움) + mode template(채움). #이름# 을 아래 값으로 바꾼다. VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD} 와 VDDA(=Vop x (1 - CPL%)), VWL(=Vop x wl_ratio)는 덱마다 코드가 채우므로 적지 않는다. \"=VOP\" 는 그 덱의 Vop. \"TODO\" 가 남아 있으면 실행이 멈춘다.",
+    "_comment": "사내 include.param.tpl + snmr/bwrm template 방식. 덱 = include(채움) + mode template(채움). #이름# 을 아래 값으로 바꾼다. VTMSKEW_/VTSLSKEW_/MOMSKEW_{PU,PG,PD} 와 VDDA(=Vop), VWL(=Vop x wl_ratio)는 덱마다 코드가 채우므로 적지 않는다. \"=VOP\" 는 그 덱의 Vop. \"TODO\" 가 남아 있으면 실행이 멈춘다.",
     "include": "/path/to/include.param.tpl",
     "values": {
       "ARE_YOU_MONTE": 1,

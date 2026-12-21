@@ -12,7 +12,7 @@ from typing import Dict, List, Tuple
 AXES: List[str] = ["cn", "sk", "pu", "lpu", "l_com", "l_sk", "mpu", "m_com", "m_sk"]
 # 10번째 축: read/write assist 평가용 VWL / VDDA(=VOP) 비율. 덱의 VWL = Vop x wl_ratio.
 WL_AXIS = "wl_ratio"
-# 11번째 축: CPL (cell power lowering, write assist). 셀 전원을 Vop 보다 CPL % 낮춘다: 덱의 VDDA = Vop x (1 - CPL/100).
+# 11번째 축: CPL (cell power lowering, write assist). 셀 전원을 Vop 보다 CPL % 낮춘다: 덱의 .param VDDA = Vop x (1 - CPL/100).
 # write 덱에만 쓰고 read 덱은 0 (VDDA = Vop). VWL 은 그대로 Vop x wl_ratio.
 CPL_AXIS = "cpl"
 MODEL_AXES: List[str] = AXES + [WL_AXIS, CPL_AXIS]

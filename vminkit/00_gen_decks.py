@@ -195,9 +195,13 @@ def _placeholder_setup(cfg: Dict[str, Any], name: str):
 def _placeholder_deck(inc: str, tpl: str, values: Dict[str, Any], rec: Dict[str, Any],
                       vth_unit: str, src: str) -> str:
     v = dict(values)
-    v.update(tpl_mod.auto_values(deck_params(rec, vth_unit), rec["vop"], rec["VWL"], rec.get("VDDA")))
+    v.update(tpl_mod.auto_values(deck_params(rec, vth_unit), rec["vop"], rec["VWL"]))
     sep = "" if inc.endswith("\n") else "\n"
-    return tpl_mod.fill(inc + sep + tpl, v, rec["vop"], src)
+    text = inc + sep + tpl
+    cpl = float(rec.get("cpl") or 0.0)
+    if cpl:   # 셀 전원만 낮춘다: '.param VDDA' 줄의 #OFFSET_VDDA# 에 −Vop x CPL
+        text = tpl_mod.apply_cpl(text, rec["vop"] * cpl / 100.0, v.get("OFFSET_VDDA", 0), src)
+    return tpl_mod.fill(text, v, rec["vop"], src)
 
 
 def _placeholder_name(m: Dict[str, Any], rec: Dict[str, Any], doe: Dict[str, Any]) -> str:
@@ -215,6 +219,12 @@ def gen_mode_placeholder(cfg: Dict[str, Any], name: str, limit: Optional[int], p
           f"Vop={doe['vops']}")
     inc, tpl, values, inc_path, tpl_path = _placeholder_setup(cfg, name)
     print(f"  include : {inc_path}\n  template: {tpl_path}")
+    if cpl_enabled(doe, name):
+        if not tpl_mod.has_cpl_hook(inc + "\n" + tpl):
+            raise SystemExit(f"[{name}] CPL(doe.cpl) 을 넣을 자리가 없습니다: include / template 에 "
+                             f"'.param VDDA = ... #OFFSET_VDDA# ...' 줄이 필요합니다\n"
+                             f"  → CPL 을 안 쓰려면 doe.cpl.modes 에서 {name} 을 빼거나 cpl.range 를 null 로")
+        print(f"  CPL: '.param VDDA' 줄의 #OFFSET_VDDA# 에만 −Vop x CPL% (VOP · VWL · VBL 은 그대로)")
 
     if preview:
         rec = next(iter_decks(doe, name))

@@ -41,7 +41,8 @@ DEFAULT_DOE: Dict[str, Any] = {
     # range 를 null 로 두면 모든 덱이 1.0 (VWL = Vop, 논문과 같은 덱).
     # one_fraction: 조건의 이 비율만큼은 정확히 1.0 (assist 없는 기준 데이터를 반드시 포함)
     "wl_ratio": {"range": [0.8, 1.0], "decimals": 3, "one_fraction": 0.2},
-    # 11번째 축 CPL (cell power lowering, write assist, %). 덱의 VDDA = Vop x (1 - CPL/100).
+    # 11번째 축 CPL (cell power lowering, write assist, %). 셀 전원 VDDA = Vop x (1 - CPL/100)
+    # ('.param VDDA' 줄의 #OFFSET_VDDA# 에 -Vop x CPL, core/template.apply_cpl).
     # modes 에 있는 mode 의 덱만 (기본 write). 나머지 mode 는 모두 0 (VDDA = Vop).
     # 9D · wl_ratio 와 다른 난수열(seed + 300)이라 기존 조건은 그대로. range 를 null 로 두면 모든 덱 0.
     # zero_fraction: 조건의 이 비율만큼은 정확히 0 (CPL 없는 기준 데이터를 반드시 포함)
