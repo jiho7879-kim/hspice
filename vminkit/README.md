@@ -178,7 +178,7 @@ python vminkit/04_studio.py                                             # 화면
   범위 밖 값은 입력은 되지만 "외삽"으로 표시된다. 축은 화면에서 이름으로 보인다 (cn = NFET Vt shift,
   pu = PFET Vt shift, sk = PD,PG skew, lpu / l_com / l_sk = PFET / NFET Local variation, PD,PG Local skew,
   mpu / m_com / m_sk = PFET / NFET Mobility, PD,PG Mobility skew). 일괄 예측 CSV 열 이름은 원래 키 그대로.
-- NFET 입력 [공통 + skew | PG / PD 따로]: PG / PD 모드에서는 PG, PD 를 따로 넣고 모델에는
+- NFET 입력은 PG / PD 따로만 (공통 + skew 입력 없음). PG, PD 를 넣으면 모델에는
   cn = (PG+PD)/2, sk = (PG−PD)/2 로 바꿔 넣는다 (local, mobility 도 같은 식, 덱 정의 PG = 공통 + skew, PD = 공통 − skew).
   PG−PD 차이가 skew 학습 범위의 2배(예: 40 mV)를 넘으면 외삽 경고. sweep / Contour 축은 모델 축(cn, sk) 그대로.
 - 값을 바꿔도 바로 계산하지 않는다. 왼쪽 아래 [계산] (Ctrl+Enter) 을 눌러야 모든 탭에 반영된다
@@ -186,6 +186,7 @@ python vminkit/04_studio.py                                             # 화면
 - Assist
   - WLUD (read assist) = 모델 입력축 `wl_ratio` (VWL / VDD). read·write 둘 다에 학습된 대로 반영된다.
   - NBL (write assist, %) = 학습 데이터에 없는 가상 축. write 의 z = (μ + Vop × NBL%) / σ, read 에는 영향 없음.
+    단순 계산이라 학습 범위 / 외삽 표시가 없다 (슬라이더 폭 0~20 % 는 조작용).
     두 축 모두 sweep / Contour 축으로 고를 수 있다.
 - Global corner: `work_dir/00c_corners/corners.json` (00c 단계가 25°C 에서 뽑은 TT 대비 FFG/SSG/FSG/SFG 의
   Vtsat 차이, cn·sk·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
@@ -208,7 +209,11 @@ python vminkit/04_studio.py                                             # 화면
 - 탭
   - 현재 조건 Vmin: 조건 한 점의 모드별 Vmin(모델 불확도 ±1σ), 칩 Vmin(= 모드 중 가장 높은 값),
     corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).
+    공정 조건 detail 줄은 표시하지 않는다 (Vop 곡선을 크게).
   - 단일축: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
+  - Assist 평가: 세로 WLUD (위 = 1.00), 가로 NBL (왼쪽 = 0 %), 1 % 격자에서 목표 Vmin pass(파랑) / fail(진회색)
+    heatmap. 기준 [TT | Worst corner], 보기 Vmin(모드 max) 또는 모드 하나, WLUD 하한·NBL 상한 입력,
+    셀 Vmin(mV) 표시, CSV (격자별 Vmin + pass). 목표만 바꾸면 다시 계산 없이 다시 그린다.
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.
     map 은 기준(TT / Worst)과 상관없이 각 점 자체의 Vmin 이다. corner box 숫자(그 corner Vtsat 으로 구한
     cn, pu 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의 색과 같다 (자동 테스트로 5 mV 안 확인).

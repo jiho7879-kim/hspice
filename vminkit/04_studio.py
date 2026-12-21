@@ -466,9 +466,11 @@ if _QT:
         changed = QtCore.Signal(str, float)
         N = 1000
 
-        def __init__(self, name: str, desc: str, lo: float, hi: float, value: float, unit: str) -> None:
+        def __init__(self, name: str, desc: str, lo: float, hi: float, value: float, unit: str,
+                     extrap: bool = True) -> None:
             super().__init__()
             self.name, self.lo, self.hi = name, lo, hi
+            self.extrap = extrap          # False: 계산식 축 (NBL) → 학습 범위 / 외삽 표시 없음, 슬라이더 폭만
             self.nd = _decimals(lo, hi)
             self.value = value
             g = QW.QGridLayout(self)
@@ -489,7 +491,8 @@ if _QT:
             self.slider.valueChanged.connect(self._on_slide)
             g.addWidget(self.slider, 1, 0, 1, 3)
             u = {"mV": " mV", "%": " %"}.get(unit, "")
-            g.addWidget(_lab(f"{_fmt(lo, self.nd)}  …  {_fmt(hi, self.nd)}{u}", "subtle"), 2, 0, 1, 2)
+            if extrap:
+                g.addWidget(_lab(f"{_fmt(lo, self.nd)}  …  {_fmt(hi, self.nd)}{u}", "subtle"), 2, 0, 1, 2)
             self.flag = _lab("", "flag")
             g.addWidget(self.flag, 2, 2, alignment=Qt.AlignmentFlag.AlignRight)
             g.setColumnStretch(1, 1)
@@ -516,7 +519,7 @@ if _QT:
             self.slider.blockSignals(True)
             self.slider.setValue(self._to_pos(v))
             self.slider.blockSignals(False)
-            out = v < self.lo - 1e-9 or v > self.hi + 1e-9
+            out = self.extrap and (v < self.lo - 1e-9 or v > self.hi + 1e-9)
             for w in (self.edit, self.slider):
                 w.setProperty("bad", "true" if out else "false")
                 _repolish(w)
@@ -556,7 +559,6 @@ if _QT:
             self.basis = "tt"                                  # 'tt' | 'worst' (현재 조건·sweep·Contour 탭 공통)
             self.basis_btns: List[tuple] = []
             self.pending = False
-            self.pgpd = False                                  # 공정 조건을 PG / PD 따로 입력
             self.pair_rows: Dict[str, tuple] = {}              # 공통 축 → (PG row, PD row, 경고 label)
 
             fams = set(QtGui.QFontDatabase.families())
@@ -847,41 +849,19 @@ if _QT:
             l.addLayout(hr)
             from core.studio_engine import PGPD_PAIRS
             pairs = [pp for pp in PGPD_PAIRS if pp[0] in axes and pp[1] in axes]
-            if pairs:
-                mr = QW.QHBoxLayout()
-                mr.addWidget(_lab("NFET 입력"))
-                box = QW.QFrame()
-                box.setObjectName("seg")
-                box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
-                bl = QW.QHBoxLayout(box)
-                bl.setContentsMargins(2, 2, 2, 2)
-                bl.setSpacing(0)
-                grp = QW.QButtonGroup(box)
-                for key, text, tip in ((False, "공통 + skew", "모델 축 그대로: cn (NFET 공통), sk (PD,PG skew)"),
-                                       (True, "PG / PD 따로", "PG, PD 개별 입력 → cn = (PG+PD)/2, sk = (PG−PD)/2")):
-                    b = QW.QPushButton(text)
-                    b.setObjectName("segbtn")
-                    b.setCheckable(True)
-                    b.setChecked(self.pgpd == key)
-                    b.setToolTip(tip)
-                    b.setMinimumWidth(b.fontMetrics().horizontalAdvance(text) + 30)
-                    b.clicked.connect(lambda _=False, k=key: self.set_pgpd(k))
-                    grp.addButton(b)
-                    bl.addWidget(b)
-                mr.addWidget(box)
-                mr.addStretch(1)
-                l.addLayout(mr)
-            pair_of = {pp[0]: pp for pp in pairs} if self.pgpd else {}
-            skip = {pp[1] for pp in pairs} if self.pgpd else set()
+            # NFET 계열은 PG / PD 따로만 입력 (모델 축 cn·sk 등은 (PG±PD)/2 로 바꿔 넣는다)
+            pair_of = {pp[0]: pp for pp in pairs}
+            skip = {pp[1] for pp in pairs}
             self.pair_rows = {}
             l.addWidget(_lab("슬라이더 = 학습 범위 (밖 = 외삽) · ↑/↓ 1 % step", "subtle", wrap=True))
             l.addSpacing(4)
-            from core.studio_engine import ASSIST_AXES
+            from core.studio_engine import ASSIST_AXES, VIRTUAL_AXES
             self.rows = {}
 
             def add_row(a: str) -> None:
                 lo, hi = self.engine.axis_range(a)
-                r = AxisRow(a, axis_label(a), lo, hi, self.values[a], axis_unit(a))
+                r = AxisRow(a, axis_label(a), lo, hi, self.values[a], axis_unit(a),
+                            extrap=a not in VIRTUAL_AXES)
                 r.changed.connect(self._on_axis)
                 self.rows[a] = r
                 l.addWidget(r)
@@ -1127,14 +1107,6 @@ if _QT:
             self.values[a] = v
             self._mark_pending()
 
-        def set_pgpd(self, on: bool) -> None:
-            if on == self.pgpd:
-                return
-            self.pgpd = on
-            if self.rows or self.pair_rows:
-                self._sidebar(self.engine.axes())
-                self._draw_strip(self.cond())
-
         def _pair_sk(self, com: str) -> str:
             from core.studio_engine import PGPD_PAIRS
             return next(pp[1] for pp in PGPD_PAIRS if pp[0] == com)
@@ -1260,7 +1232,8 @@ if _QT:
             pl.addWidget(self.tabs)
             self.stack.addWidget(page)
             for title, build in (("현재 조건 Vmin", self._build_pred), ("단일축", lambda p: self._build_sweep(p, axes)),
-                                 ("Contour", lambda p: self._build_map(p, axes)), ("민감도", self._build_sens),
+                                 ("Contour", lambda p: self._build_map(p, axes)),
+                                 ("Assist 평가", lambda p: self._build_assist(p, axes)), ("민감도", self._build_sens),
                                  ("일괄 예측", self._build_batch)):
                 t = QW.QWidget()
                 t.setObjectName("tabpage")
@@ -1301,6 +1274,7 @@ if _QT:
             col.addWidget(self.pred_desc)
             self.cond_strip = _lab("", wrap=True)
             self.cond_strip.setTextFormat(Qt.TextFormat.RichText)
+            self.cond_strip.setVisible(False)     # 조건 detail 은 표시 안 함 (아래 Vop 곡선을 크게)
             col.addWidget(self.cond_strip)
             cl.addLayout(col, 1)
             tr = QW.QHBoxLayout()
@@ -1391,7 +1365,7 @@ if _QT:
                 nd = r.nd if r else 3
                 u = {"mV": " mV", "%": " %"}.get(axis_unit(a), "")
                 changed = abs(v - self.engine.default_value(a)) > 1e-12
-                out = r is not None and (v < r.lo - 1e-9 or v > r.hi + 1e-9)
+                out = r is not None and r.extrap and (v < r.lo - 1e-9 or v > r.hi + 1e-9)
                 bg, fg = ((C["warn_soft"], C["warn"]) if out else
                           (C["accent"], "#FFFFFF") if changed else (C["surface"], C["muted"]))
                 w = "700" if changed else "400"
@@ -2068,6 +2042,232 @@ if _QT:
                                             + f" (개선 {_fmt(imp, 2)} %)"))
             return handles
 
+        # ---- Assist 평가 ----
+        ASSIST_PASS = "#2F6FD6"     # pass: 파란색 계열
+        ASSIST_FAIL = "#454B54"     # fail: 진한 회색 계열
+
+        def _build_assist(self, lay, axes: List[str]) -> None:
+            """WLUD (세로, 위 = 1.00) × NBL (가로, 왼쪽 = 0 %) 1 % 격자에서 목표 Vmin pass / fail."""
+            self.as_ok = "wl_ratio" in axes and "nbl" in axes
+            if not self.as_ok:
+                card, cl = _card()
+                miss = [n for a, n in (("wl_ratio", "WLUD (wl_ratio 축)"), ("nbl", "NBL (write 모델)")) if a not in axes]
+                cl.addWidget(_lab("Assist 평가", "h2"))
+                cl.addWidget(_lab(f"불러온 모델에 {', '.join(miss)} 이 없어 쓸 수 없습니다.", "muted", wrap=True))
+                lay.addWidget(card)
+                lay.addStretch(1)
+                return
+            card, row = self._controls()
+            names = list(self.engine.slots)
+            self.as_target = QW.QLineEdit(_fmt(round(sum(self.engine.vop_bounds()) / 2, 2), 3))
+            self.as_wl_lo = QW.QLineEdit(f"{min(0.99, self.engine.axis_range('wl_ratio')[0]):.2f}")
+            self.as_nbl_hi = QW.QLineEdit(_fmt(self.engine.axis_range("nbl")[1], 0))
+            for e in (self.as_target, self.as_wl_lo, self.as_nbl_hi):
+                e.setAlignment(Qt.AlignmentFlag.AlignRight)
+            for e in (self.as_wl_lo, self.as_nbl_hi):
+                e.returnPressed.connect(self.run_assist)
+            self.as_target.returnPressed.connect(self._redraw_assist)      # 목표만 바꾸면 다시 그리기만
+            self.as_view = QW.QComboBox()
+            self.as_view_keys = (["__chip__"] if len(names) > 1 else []) + names
+            self.as_view.addItems((["Vmin"] if len(names) > 1 else []) +
+                                  [f"{self.engine.slots[n].title}  [{n}]" for n in names])
+            self.as_view.currentIndexChanged.connect(lambda *_: self._redraw_assist())
+            self._field(row, "목표 Vmin (V)", self.as_target, 66)
+            self._field(row, "WLUD 1.00 ~", self.as_wl_lo, 56)
+            self._field(row, "NBL 0 ~", self.as_nbl_hi, 44)
+            row.addWidget(_lab("%", "muted"))
+            row.addSpacing(10)
+            self._basis_toggle(row)
+            self._field(row, "보기", self.as_view, 160)
+            row.addWidget(_btn("계산", self.run_assist, "accent"))
+            row.addStretch(1)
+            row.addWidget(_btn("CSV 내보내기", self.save_assist, "small"))
+            row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_as.fig, "assist"), "small"))
+            row2 = QW.QHBoxLayout()
+            row2.setSpacing(6)
+            card.layout().addLayout(row2)
+            row2.addWidget(_lab("격자 1 % · pass = Vmin ≤ 목표 · NBL 은 write 만 반영", "subtle"))
+            row2.addSpacing(12)
+            self.as_vals = QW.QCheckBox("셀 Vmin 표시 (mV)")
+            self.as_vals.toggled.connect(lambda *_: self._redraw_assist())
+            row2.addWidget(self.as_vals)
+            row2.addStretch(1)
+            lay.addWidget(card)
+            card, cl = _card((14, 10, 14, 8))
+            self.as_result = _lab("", wrap=True)
+            cl.addWidget(self.as_result)
+            self.cv_as = Canvas((10, 5))
+            cl.addWidget(self.cv_as, 1)
+            lay.addWidget(card, 1)
+
+        def _assist_grid(self):
+            """→ (WLUD 값: 1.00 부터 내려감, NBL 값: 0 부터 올라감), 둘 다 1 % 간격."""
+            import numpy as np
+            wl_lo, nbl_hi = float(self.as_wl_lo.text()), float(self.as_nbl_hi.text())
+            if not (0 < wl_lo < 1.0) or nbl_hi <= 0:
+                raise ValueError
+            nw = int(round((1.0 - wl_lo) / 0.01))
+            nn = int(round(nbl_hi))
+            if nw < 1 or nn < 1:
+                raise ValueError
+            return np.round(1.0 - 0.01 * np.arange(nw + 1), 4), np.arange(nn + 1, dtype=float)
+
+        def _mark_assist_stale(self) -> None:
+            if "assist" in self.last and getattr(self, "as_result", None) is not None:
+                try:
+                    self.as_result.setText("조건 변경됨 · [계산] 필요")
+                    self.as_result.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
+                except RuntimeError:
+                    pass
+
+        def run_assist(self) -> None:
+            try:
+                ws, ns = self._assist_grid()
+            except ValueError:
+                self.set_status("WLUD 하한은 0 ~ 1 사이, NBL 상한은 1 % 이상으로 입력하세요", "bad")
+                return
+            cond, z_t = self.cond(), self.z_target()
+            bm, imp, basis = self._by_mode(), self.improve, self._basis_text()
+            rows = len(ws) * len(ns) * len(self.engine.slots)
+            self._run(f"Assist 평가 ({basis}, {rows:,} 조건)",
+                      lambda p: self.engine.plane(cond, "nbl", ns, "wl_ratio", ws, z_t, p,
+                                                  by_mode=bm, improve_pct=imp),
+                      lambda res: self._store_assist(ws, ns, res, cond, z_t, basis))
+
+        def _store_assist(self, ws, ns, res, cond, z_t, basis) -> None:
+            self.last["assist"] = (ws, ns, res, cond, z_t, basis)
+            self.as_result.setStyleSheet("")
+            self._redraw_assist()
+
+        def _assist_vmin(self, key: str):
+            """보기 (Vmin = 모드 max / 모드 하나) 의 Vmin (len(ws), len(ns)). fail = NaN."""
+            from core.studio_engine import chip_vmin, effective_vmin
+            ws, ns, res, _c, _z, _b = self.last["assist"]
+            vb = self.engine.vop_bounds()
+            V = chip_vmin(res, vb)[0] if key == "__chip__" else effective_vmin(res[key], vb)
+            return V.reshape(len(ws), len(ns))
+
+        def _redraw_assist(self) -> None:
+            import numpy as np
+            from matplotlib.colors import ListedColormap
+            from matplotlib.patches import Patch
+            from matplotlib.lines import Line2D
+            if "assist" not in self.last:
+                return
+            ws, ns, res, cond, z_t, basis = self.last["assist"]
+            try:
+                tgt = float(self.as_target.text())
+            except ValueError:
+                self.set_status("목표 Vmin 을 숫자로 입력하세요", "bad")
+                return
+            key = self.as_view_keys[max(0, self.as_view.currentIndex())]
+            if key != "__chip__" and key not in res:
+                return
+            V = self._assist_vmin(key)
+            P = np.isfinite(V) & (V <= tgt + 1e-12)
+            self.last["assist_pass"] = (key, tgt, P)
+            fig = self.cv_as.fig
+            fig.clear()
+            gs = fig.add_gridspec(1, 2, width_ratios=[1.0, 0.32], wspace=0.04,
+                                  left=0.08, right=0.99, top=0.92, bottom=0.11)
+            ax = fig.add_subplot(gs[0])
+            lax = fig.add_subplot(gs[1])
+            lax.axis("off")
+            # 셀 경계: NBL 0, 1, … % / WLUD 1.00, 0.99, … 가 셀 가운데
+            xe = np.concatenate([ns - 0.5, [ns[-1] + 0.5]])
+            ye = np.concatenate([ws + 0.005, [ws[-1] - 0.005]])
+            cmap = ListedColormap([self.ASSIST_FAIL, self.ASSIST_PASS])
+            ax.pcolormesh(xe, ye, P.astype(float), cmap=cmap, vmin=0, vmax=1, edgecolors="white",
+                          linewidth=0.4 if P.size <= 2500 else 0.0, shading="flat")
+            ax.set_xlim(xe[0], xe[-1])
+            ax.set_ylim(ye[-1], ye[0])              # 위 = WLUD 1.00
+            ax.xaxis.set_label_position("top")
+            ax.xaxis.tick_top()
+            ax.set_xlabel("NBL (%)")
+            ax.set_ylabel("WLUD (VWL / VDD)")
+            step = max(1, int(np.ceil(len(ns) / 21)))
+            ax.set_xticks(ns[::step])
+            ax.set_xticklabels([f"{x:g}" for x in ns[::step]])
+            ystep = max(1, int(np.ceil(len(ws) / 21)))
+            ax.set_yticks(ws[::ystep])
+            ax.set_yticklabels([f"{w:.2f}" for w in ws[::ystep]])
+            ax.tick_params(length=0)
+            ax.grid(False)
+            for s in ax.spines.values():
+                s.set_visible(False)
+            if self.as_vals.isChecked() and P.size <= 1200:
+                fs = 7 if P.size <= 600 else 5.5
+                for i, w in enumerate(ws):
+                    for j, x in enumerate(ns):
+                        v = V[i, j]
+                        ax.text(x, w, f"{v * 1e3:.0f}" if np.isfinite(v) else "×", ha="center", va="center",
+                                fontsize=fs, color="white")
+            # WLUD 학습 범위 밖 (외삽) 은 경계선만 점선으로
+            wlo, whi = self.engine.axis_range("wl_ratio")
+            if ws[-1] < wlo - 0.005:
+                ax.axhline(wlo - 0.005, color="#F5B400", lw=1.4, ls=(0, (4, 3)))
+            # 현재 조건
+            cw, cn_ = cond.get("wl_ratio", 1.0), cond.get("nbl", 0.0)
+            if ws[-1] - 0.005 <= cw <= 1.005 and -0.5 <= cn_ <= ns[-1] + 0.5:
+                ax.plot([cn_], [cw], marker="*", ms=15, color="white", mec=C["text"], mew=1.2, zorder=5)
+            bt = "TT" if basis == "TT" else "worst corner: read FSG / write SFG"
+            view = "Vmin (Read / Write max)" if key == "__chip__" else f"{self.engine.slots[key].title} Vmin"
+            ax.set_title(f"{view} ≤ {tgt:.3f} V   [{bt}]", loc="left", pad=28)
+            handles = [Patch(fc=self.ASSIST_PASS, ec="white", label=f"pass  (Vmin ≤ {tgt:.3f} V)"),
+                       Patch(fc=self.ASSIST_FAIL, ec="white", label="fail")]
+            if ws[-1] < wlo - 0.005:
+                handles.append(Line2D([], [], color="#F5B400", lw=1.4, ls=(0, (4, 3)),
+                                      label=f"WLUD 학습 하한 {wlo:.2f} (아래 = 외삽)"))
+            handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0, label="현재 조건"))
+            lax.legend(handles=handles, loc="upper left", frameon=True, facecolor="white", framealpha=0.95,
+                       edgecolor=C["border"], borderaxespad=0.0)
+            # 요약: pass 셀 수, assist 없음(1.00, 0 %) 결과, WLUD 별 최소 NBL
+            npass = int(P.sum())
+            base = "pass" if P[0, 0] else "fail"
+            lines = [f"<b>[{'TT' if basis == 'TT' else 'Worst corner'}] pass {npass} / {P.size} 셀</b>"
+                     f"   ·   assist 없음 (WLUD 1.00, NBL 0 %): <b>{base}</b>"]
+            if npass and not P[0, 0]:
+                cost = np.add.outer((1.0 - ws) * 100, ns)            # 두 assist 합 (%) 이 가장 작은 pass 셀
+                cost = np.where(P, cost, np.inf)
+                i, j = np.unravel_index(int(np.argmin(cost)), cost.shape)
+                lines.append(f"최소 assist pass 점: WLUD {ws[i]:.2f}, NBL {ns[j]:g} %")
+            self.as_result.setText("   ·   ".join(lines))
+            self.as_result.setStyleSheet("")
+            self.cv_as.draw()
+
+        def save_assist(self) -> None:
+            """Assist 평가: 조건, 격자 (WLUD, NBL, 모드별 Vmin, Vmin max, pass)."""
+            if "assist" not in self.last:
+                self.set_status("먼저 Assist 평가 [계산] 하세요", "warn")
+                return
+            p = self._save_csv("Assist 평가 CSV", "vmin_assist.csv")
+            if not p:
+                return
+            import numpy as np
+            import pandas as pd
+            ws, ns, res, cond, z_t, basis = self.last["assist"]
+            try:
+                tgt = float(self.as_target.text())
+            except ValueError:
+                tgt = float("nan")
+            WW, NN = np.meshgrid(ws, ns, indexing="ij")
+            df = pd.DataFrame({"WLUD (VWL / VDD)": WW.ravel(), "NBL (%)": NN.ravel()})
+            cols = {n: self._filled(r) for n, r in res.items()}
+            for n, v in cols.items():
+                df[self._vcol(n)] = [self._vval(x) for x in v]
+            if len(res) > 1:
+                df["Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
+            for n in res:
+                df[f"{self.engine.slots[n].title} pass"] = self._assist_vmin(n).ravel() <= tgt
+            if len(res) > 1:
+                df["pass"] = self._assist_vmin("__chip__").ravel() <= tgt
+            self._write_tables(p, [("조건", self._cond_table(cond, skip=("wl_ratio", "nbl"),
+                                                             extra={"기준": "TT" if basis == "TT" else "Worst corner",
+                                                                    "목표 Vmin (V)": tgt,
+                                                                    "목표 z": round(z_t, 4)})),
+                                   ("격자", df)])
+            self.set_status(f"저장: {p}", "ok")
+
         # ---- 민감도 ----
         def _build_sens(self, lay) -> None:
             card, row = self._controls()
@@ -2344,7 +2544,7 @@ if _QT:
             if not hasattr(self, "tabs") or self.stack.count() == 0:
                 return ""
             try:
-                return ["pred", "sweep", "map", "sens", "batch"][self.tabs.currentIndex()]
+                return ["pred", "sweep", "map", "assist", "sens", "batch"][self.tabs.currentIndex()]
             except (IndexError, RuntimeError):
                 return ""
 
@@ -2356,6 +2556,7 @@ if _QT:
             """조건·기준이 바뀌면 sweep / Contour / 민감도 결과에 '다시 계산' 안내만 띄운다."""
             self.dirty["sweep"] = self.dirty["sens"] = True
             self._mark_map_stale()
+            self._mark_assist_stale()
             msg = "조건이 바뀌었습니다. [계산] 을 눌러 다시 그리세요."
             for key, lab in (("sweep", "sw_result"), ("sens", "sens_note")):
                 w = getattr(self, lab, None)

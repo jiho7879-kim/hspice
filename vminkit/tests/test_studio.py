@@ -317,6 +317,32 @@ def main() -> None:
     print("OK test_studio")
 
 
+def assist_ok(win, wait) -> None:
+    """Assist 평가: WLUD (위 = 1.00) × NBL (왼쪽 = 0 %) 1 % 격자, pass = Vmin ≤ 목표."""
+    import numpy as np
+    from core.studio_engine import chip_vmin
+    assert win.tabs.tabText(3) == "Assist 평가"
+    assert win.as_wl_lo.text() == "0.80" and win.as_nbl_hi.text() == "20"
+    win.run_assist()
+    assert wait(lambda: not win.busy and "assist" in win.last)
+    ws, ns, res, cond, z_t, basis = win.last["assist"]
+    assert len(ws) == 21 and len(ns) == 21 and ws[0] == 1.0 and abs(ws[-1] - 0.8) < 1e-9 and ns[0] == 0
+    key, tgt, P = win.last["assist_pass"]
+    assert key == "__chip__" and P.shape == (21, 21)
+    V = chip_vmin(res, win.engine.vop_bounds())[0].reshape(P.shape)
+    assert np.array_equal(P, np.isfinite(V) & (V <= tgt))
+    # NBL 은 write 만: read Vmin 은 NBL 방향으로 같다
+    r = res["read_all"].vmin.reshape(P.shape)
+    assert np.allclose(np.nan_to_num(r - r[:, :1]), 0)
+    ax = win.cv_as.fig.axes[0]
+    assert ax.get_ylim()[1] > ax.get_ylim()[0] and ax.get_ylim()[1] > 1.0   # 위 = 1.00
+    win.as_target.setText("0.5")
+    win._redraw_assist()
+    assert win.last["assist_pass"][1] == 0.5
+    win.as_vals.setChecked(True)
+    assert len(win.cv_as.fig.axes[0].texts) == 21 * 21
+
+
 def gui_smoke(found) -> None:
     os.environ.setdefault("QT_API", "pyside6")
     from PySide6 import QtWidgets
@@ -341,19 +367,19 @@ def gui_smoke(found) -> None:
     assert win.cb_corr is not None and not win.cb_corr.isEnabled()
     assert "보정 파일 없음" in win.cb_corr.toolTip()
     before = win.kpi["read_all"]["val"].text()
-    win.rows["cn"].set_value(50)              # 슬라이더만 움직이면 계산하지 않는다
+    # NFET 계열은 PG / PD 따로만 입력 (공통 + skew 입력 없음)
+    assert "cn" in win.pair_rows and "cn" not in win.rows and "sk" not in win.rows
+    pg, pd, warn = win.pair_rows["cn"]
+    pg.set_value(50)                          # 슬라이더만 움직이면 계산하지 않는다
+    pd.set_value(50)
     for _ in range(30):
         app.processEvents()
         QtCore_sleep(10)
     assert win.pending and win.kpi["read_all"]["val"].text() == before
     win.apply_conditions()                     # [계산]
     assert not win.pending and win.kpi["read_all"]["val"].text() != before
-    win.rows["cn"].set_value(30)
     win.refresh()
-    # PG / PD 따로 입력: cn = (PG+PD)/2, sk = (PG-PD)/2, skew 범위 밖이면 경고
-    win.set_pgpd(True)
-    assert "cn" in win.pair_rows and "cn" not in win.rows and "sk" not in win.rows
-    pg, pd, warn = win.pair_rows["cn"]
+    # PG / PD 입력: cn = (PG+PD)/2, sk = (PG-PD)/2, skew 범위 밖이면 경고
     pg.set_value(20)
     pd.set_value(-10)
     assert abs(win.values["cn"] - 5) < 1e-9 and abs(win.values["sk"] - 15) < 1e-9, win.values
@@ -363,15 +389,13 @@ def gui_smoke(found) -> None:
     assert "PG Vt shift" in win.cond_strip.text()
     win.reset_values()
     assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
-    win.set_pgpd(False)
-    assert "sk" in win.rows
     win.set_basis("worst")
     assert win.pending                        # 기준만 바꾸면 계산하지 않는다
     win.apply_conditions()
     assert win.basis == "worst" and "<b>FSG</b>" in win.kpi["read_all"]["sub"].text()
     assert "SFG" in win.kpi["write_all"]["sub"].text()
     assert all(bw.isChecked() for _, bw in win.basis_btns)
-    for i in range(5):
+    for i in range(6):
         win.tabs.setCurrentIndex(i)
         app.processEvents()
     win.tabs.setCurrentIndex(2)
@@ -399,6 +423,7 @@ def gui_smoke(found) -> None:
     win.mp_box.setChecked(False)              # corner box 끄기
     assert len(win.cv_map.fig.axes[0].lines) < n_box
     win.mp_box.setChecked(True)
+    assist_ok(win, wait)
     # CSV: Contour = 격자 전체 + Global corner 점
     import tempfile
     import pandas as pd
@@ -471,7 +496,7 @@ def gui_smoke(found) -> None:
     assert "read_all" in win.engine.slots                # 그대로면 다시 안 부름
     print("  모델 파일 바뀜 → 자동 다시 불러오기 OK")
     win.close()
-    print("  화면: 5개 탭 그리기 OK")
+    print("  화면: 6개 탭 그리기 OK")
 
 
 def display_field_ok() -> None:
