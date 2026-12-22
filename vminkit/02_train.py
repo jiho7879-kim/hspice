@@ -158,7 +158,16 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
 
     const = [c for c, s in zip(cols, X[tr].std(axis=0)) if s == 0]
     if const:
-        log(f"  상수 축 (모델에 영향 없음): {const}")
+        log(f"  상수 축 (학습 데이터에서 값이 하나뿐 → 이 모델은 그 축의 영향을 모름): {const}")
+        if "cpl" in const:
+            from core.doe import cpl_enabled
+            if cpl_enabled(cfg["doe"], mode):
+                log(f"  [주의] {mode} 는 doe.cpl.modes 에 있는데 데이터셋의 cpl 이 모두 {X[tr, cols.index('cpl')][0]:g} 입니다."
+                    f" CPL 덱이 아니거나 (CPL 추가 전에 만든 덱 / conditions_{mode}.csv 에 cpl 열 없음) 추출이 잘못됐을 수"
+                    f" 있습니다 → 01_extract/dataset_{mode}.csv 의 cpl 열을 확인하세요")
+            else:
+                log(f"  (cpl: 정상. CPL 은 doe.cpl.modes {(cfg['doe'].get('cpl') or {}).get('modes')} 덱에만 있고"
+                    f" {mode} 덱은 0 → Studio 에서 {mode} Vmin 에는 CPL 미반영)")
 
     surr = Surrogate()
     t0 = time.time()
