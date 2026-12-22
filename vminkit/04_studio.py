@@ -2164,12 +2164,16 @@ if _QT:
             self._redraw_assist()
 
         def _assist_vmin(self, key: str):
-            """보기 (Vmin = 모드 max / 모드 하나) 의 Vmin (len(ws), len(ns)). fail = NaN."""
-            from core.studio_engine import chip_vmin, effective_vmin
+            """보기 (Vmin = 모드 max / 모드 하나) 의 Vmin (len(ws), len(ns)). 추정도 못 하면 NaN (fail).
+            Contour 와 같은 값: Vop 범위 밖(하한에서 이미 통과 / 상한까지 미달)도 z(Vop) 직선 연장 추정값.
+            (예전에는 하한 통과를 모두 Vop 하한 값으로 눌러서 pass 구간에 같은 숫자가 반복됐다.)"""
+            import numpy as np
+            from core.studio_engine import extended_vmin
             ws, ns, res, _c, _z, _b = self.last["assist"]
             vb = self.engine.vop_bounds()
-            V = chip_vmin(res, vb)[0] if key == "__chip__" else effective_vmin(res[key], vb)
-            return V.reshape(len(ws), len(ns))
+            ext = {n: extended_vmin(r, vb) for n, r in res.items()}
+            V = self._chip_ext(ext) if key == "__chip__" else ext[key]
+            return np.asarray(V, float).reshape(len(ws), len(ns))
 
         def _redraw_assist(self) -> None:
             import numpy as np
@@ -2221,13 +2225,16 @@ if _QT:
             ax.grid(False)
             for s in ax.spines.values():
                 s.set_visible(False)
+            vlo_, vhi_ = self.engine.vop_bounds()
             if self.as_vals.isChecked() and P.size <= 1200:
                 fs = 7 if P.size <= 600 else 5.5
                 for i, w in enumerate(ws):
                     for j, x in enumerate(ns):
                         v = V[i, j]
+                        out = np.isfinite(v) and not (vlo_ - 1e-9 <= v <= vhi_ + 1e-9)
                         ax.text(x, w, f"{v * 1e3:.0f}" if np.isfinite(v) else "×", ha="center", va="center",
-                                fontsize=fs, color="white")
+                                fontsize=fs, color="white", alpha=0.6 if out else 1.0,
+                                fontstyle="italic" if out else "normal")
             # WLUD 학습 범위 밖 (외삽) 은 경계선만 점선으로
             wlo, whi = self.engine.axis_range("wl_ratio")
             if ws[-1] < wlo - 0.005:
@@ -2253,6 +2260,8 @@ if _QT:
                 handles.append(Line2D([], [], color="#F5B400", lw=1.4, ls=(0, (4, 3)),
                                       label=f"{xname} 학습 상한 {xhi:.1f} % (오른쪽 = 외삽)"))
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0, label="현재 조건"))
+            if self.as_vals.isChecked():
+                handles.append(Line2D([], [], lw=0, label=f"흐린 숫자 = Vop {vlo_:g}~{vhi_:g} V 밖 추정"))
             lax.legend(handles=handles, loc="upper left", frameon=True, facecolor="white", framealpha=0.95,
                        edgecolor=C["border"], borderaxespad=0.0)
             # 요약: pass 셀 수, assist 없음(1.00, 0 %) 결과, WLUD 별 최소 NBL
@@ -2265,6 +2274,8 @@ if _QT:
                 cost = np.where(P, cost, np.inf)
                 i, j = np.unravel_index(int(np.argmin(cost)), cost.shape)
                 lines.append(f"최소 assist pass 점: WLUD {ws[i]:.2f}, {xname} {ns[j]:g} %")
+            if basis != "TT":
+                lines.append("Worst 기준: 각 칸 = worst corner 점 Vmin (Contour 는 항상 TT 라 값이 다름)")
             self.as_result.setText("   ·   ".join(lines))
             self.as_result.setStyleSheet("")
             self.cv_as.draw()

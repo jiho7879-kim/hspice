@@ -333,7 +333,7 @@ def main() -> None:
 def assist_ok(win, wait) -> None:
     """Assist 평가: WLUD (위 = 1.00) × NBL (왼쪽 = 0 %) 1 % 격자, pass = Vmin ≤ 목표."""
     import numpy as np
-    from core.studio_engine import chip_vmin
+    from core.studio_engine import extended_vmin
     assert win.tabs.tabText(3) == "Assist 평가"
     assert win.as_wl_lo.text() == "0.80" and win.as_nbl_hi.text() == "20"
     win.run_assist()
@@ -342,8 +342,16 @@ def assist_ok(win, wait) -> None:
     assert len(ws) == 21 and len(ns) == 21 and ws[0] == 1.0 and abs(ws[-1] - 0.8) < 1e-9 and ns[0] == 0
     key, tgt, P = win.last["assist_pass"]
     assert key == "__chip__" and P.shape == (21, 21)
-    V = chip_vmin(res, win.engine.vop_bounds())[0].reshape(P.shape)
+    vb = win.engine.vop_bounds()
+    E = np.vstack([extended_vmin(r, vb) for r in res.values()])
+    V = np.where(np.isnan(E).any(axis=0), np.nan, E.max(axis=0)).reshape(P.shape)   # Contour 와 같은 값
     assert np.array_equal(P, np.isfinite(V) & (V <= tgt))
+    assert np.allclose(win._assist_vmin("__chip__"), V, equal_nan=True)
+    # 같은 조건이면 Contour 격자값과 같다: TT 기준이면 Contour 와 그대로, Worst 기준이면 worst corner 점 (Contour 는 항상 TT)
+    rc = win.engine.plane(cond, "nbl", ns, "wl_ratio", ws, z_t,
+                          by_mode=None if basis == "TT" else win._by_mode(), improve_pct=win.improve)
+    for n in res:
+        assert np.allclose(extended_vmin(rc[n], vb), extended_vmin(res[n], vb), equal_nan=True)
     # NBL 은 write 만: read Vmin 은 NBL 방향으로 같다
     r = res["read_all"].vmin.reshape(P.shape)
     assert np.allclose(np.nan_to_num(r - r[:, :1]), 0)
@@ -371,6 +379,24 @@ def assist_ok(win, wait) -> None:
     assert (w[:, -1] <= w[:, 0] + 1e-9).all()                               # write 는 CPL 로 좋아짐
     assert win.cv_as.fig.axes[0].get_xlabel() == "CPL (%)"
     win.as_x.setCurrentText("nbl")
+    # TT 기준: Assist = Contour 격자값, ★(현재 조건) 칸 = 현재 조건 Vmin 탭 (Vop 범위 안이면 0.5 mV 안)
+    prev = win.basis
+    win.basis = "tt"                                       # (set_basis 는 다른 탭에 '다시 계산' 표시를 띄움)
+    win.as_nbl_hi.setText("20")
+    win.run_assist()
+    assert wait(lambda: not win.busy and win.last["assist"][5] == "TT")
+    ws, ns, res, cond, z_t, _b = win.last["assist"]
+    rc = win.engine.plane(cond, "nbl", ns, "wl_ratio", ws, z_t)
+    vb = win.engine.vop_bounds()
+    for n in res:
+        assert np.allclose(extended_vmin(rc[n], vb), extended_vmin(res[n], vb), equal_nan=True)
+    i, j = int(np.argmin(np.abs(ws - cond["wl_ratio"]))), int(np.argmin(np.abs(ns - cond["nbl"])))
+    for n, sl in win.engine.slots.items():
+        r = win.engine.curves(sl, cond, z_t)                # 현재 조건 Vmin 탭과 같은 계산
+        if np.isfinite(r["vmin"]) and not r["censored"]:
+            a_ = extended_vmin(res[n], vb).reshape(len(ws), len(ns))[i, j]
+            assert abs(a_ - r["vmin"]) < 5e-4, (n, a_, r["vmin"])
+    win.basis = prev
 
 
 def gui_smoke(found) -> None:
