@@ -2051,6 +2051,8 @@ if _QT:
         # ---- Assist 평가 ----
         ASSIST_PASS = "#2F6FD6"     # pass: 파란색 계열
         ASSIST_FAIL = "#454B54"     # fail: 진한 회색 계열
+        ASSIST_PASS_R = "#A9C6F5"   # pass, read 가 Vmin 결정 (assist 가 못 바꾸는 칸): 옅은 파랑
+        ASSIST_FAIL_R = "#80868F"   # fail, read 가 결정: 옅은 회색
 
         def _build_assist(self, lay, axes: List[str]) -> None:
             """WLUD (세로, 위 = 1.00) × NBL 또는 CPL (가로, 왼쪽 = 0 %) 1 % 격자에서 목표 Vmin pass / fail."""
@@ -2194,6 +2196,18 @@ if _QT:
             V = self._assist_vmin(key)
             P = np.isfinite(V) & (V <= tgt + 1e-12)
             self.last["assist_pass"] = (key, tgt, P)
+            # Vmin(모드 max) 보기: 칸마다 어느 모드가 Vmin 을 정했는지. read 가 정한 칸은 NBL / CPL (write 만 반영) 을
+            # 바꿔도 값이 그대로라 같은 숫자가 줄지어 나온다 → 옅은 색으로 구분한다.
+            Rl = np.zeros(P.shape, bool)
+            if key == "__chip__":
+                from core.studio_engine import extended_vmin
+                vb_ = self.engine.vop_bounds()
+                names_ = list(res)
+                E = np.vstack([np.where(np.isnan(e), np.inf, e) for e in
+                               (extended_vmin(res[n], vb_) for n in names_)])
+                dec = np.array([self.engine.slots[n].mode for n in names_])[np.argmax(E, axis=0)]
+                Rl = (dec == "read").reshape(P.shape)
+            self.last["assist_read_limited"] = Rl
             fig = self.cv_as.fig
             fig.clear()
             gs = fig.add_gridspec(1, 2, width_ratios=[1.0, 0.32], wspace=0.04,
@@ -2204,8 +2218,9 @@ if _QT:
             # 셀 경계: NBL 0, 1, … % / WLUD 1.00, 0.99, … 가 셀 가운데
             xe = np.concatenate([ns - 0.5, [ns[-1] + 0.5]])
             ye = np.concatenate([ws + 0.005, [ws[-1] - 0.005]])
-            cmap = ListedColormap([self.ASSIST_FAIL, self.ASSIST_PASS])
-            ax.pcolormesh(xe, ye, P.astype(float), cmap=cmap, vmin=0, vmax=1, edgecolors="white",
+            cmap = ListedColormap([self.ASSIST_FAIL, self.ASSIST_FAIL_R, self.ASSIST_PASS, self.ASSIST_PASS_R])
+            cls = 2 * P.astype(float) + Rl.astype(float)
+            ax.pcolormesh(xe, ye, cls, cmap=cmap, vmin=-0.5, vmax=3.5, edgecolors="white",
                           linewidth=0.4 if P.size <= 2500 else 0.0, shading="flat")
             ax.set_xlim(xe[0], xe[-1])
             ax.set_ylim(ye[-1], ye[0])              # 위 = WLUD 1.00
@@ -2233,7 +2248,8 @@ if _QT:
                         v = V[i, j]
                         out = np.isfinite(v) and not (vlo_ - 1e-9 <= v <= vhi_ + 1e-9)
                         ax.text(x, w, f"{v * 1e3:.0f}" if np.isfinite(v) else "×", ha="center", va="center",
-                                fontsize=fs, color="white", alpha=0.6 if out else 1.0,
+                                fontsize=fs, color=C["text"] if (Rl[i, j] and P[i, j]) else "white",
+                                alpha=0.6 if out else 1.0,
                                 fontstyle="italic" if out else "normal")
             # WLUD 학습 범위 밖 (외삽) 은 경계선만 점선으로
             wlo, whi = self.engine.axis_range("wl_ratio")
@@ -2251,8 +2267,14 @@ if _QT:
             bt = "TT" if basis == "TT" else "worst corner: read FSG / write SFG"
             view = "Vmin (Read / Write max)" if key == "__chip__" else f"{self.engine.slots[key].title} Vmin"
             ax.set_title(f"{view} ≤ {tgt:.3f} V   [{bt}]", loc="left", pad=28)
-            handles = [Patch(fc=self.ASSIST_PASS, ec="white", label=f"pass  (Vmin ≤ {tgt:.3f} V)"),
-                       Patch(fc=self.ASSIST_FAIL, ec="white", label="fail")]
+            if Rl.any():
+                handles = [Patch(fc=self.ASSIST_PASS, ec="white", label=f"pass · write 결정  (Vmin ≤ {tgt:.3f} V)"),
+                           Patch(fc=self.ASSIST_PASS_R, ec="white", label="pass · read 결정 (NBL/CPL 무관)"),
+                           Patch(fc=self.ASSIST_FAIL, ec="white", label="fail · write 결정"),
+                           Patch(fc=self.ASSIST_FAIL_R, ec="white", label="fail · read 결정")]
+            else:
+                handles = [Patch(fc=self.ASSIST_PASS, ec="white", label=f"pass  (Vmin ≤ {tgt:.3f} V)"),
+                           Patch(fc=self.ASSIST_FAIL, ec="white", label="fail")]
             if ws[-1] < wlo - 0.005:
                 handles.append(Line2D([], [], color="#F5B400", lw=1.4, ls=(0, (4, 3)),
                                       label=f"WLUD 학습 하한 {wlo:.2f} (아래 = 외삽)"))
@@ -2274,6 +2296,9 @@ if _QT:
                 cost = np.where(P, cost, np.inf)
                 i, j = np.unravel_index(int(np.argmin(cost)), cost.shape)
                 lines.append(f"최소 assist pass 점: WLUD {ws[i]:.2f}, {xname} {ns[j]:g} %")
+            if Rl.any():
+                lines.append(f"read 가 Vmin 을 정한 칸 {int(Rl.sum())} / {Rl.size} (이 칸은 {xname} 를 바꿔도 같은 값, "
+                             f"write 만 보려면 보기 → Write)")
             if basis != "TT":
                 lines.append("Worst 기준: 각 칸 = worst corner 점 Vmin (Contour 는 항상 TT 라 값이 다름)")
             self.as_result.setText("   ·   ".join(lines))

@@ -347,6 +347,12 @@ def assist_ok(win, wait) -> None:
     V = np.where(np.isnan(E).any(axis=0), np.nan, E.max(axis=0)).reshape(P.shape)   # Contour 와 같은 값
     assert np.array_equal(P, np.isfinite(V) & (V <= tgt))
     assert np.allclose(win._assist_vmin("__chip__"), V, equal_nan=True)
+    # read 가 정한 칸 (옅은 색): 그 칸의 Vmin = read Vmin, read 는 NBL 방향으로 같다
+    Rl = win.last["assist_read_limited"]
+    Er = extended_vmin(res["read_all"], vb).reshape(P.shape)
+    Ew = extended_vmin(res["write_all"], vb).reshape(P.shape)
+    assert np.array_equal(Rl, np.where(np.isnan(Er), np.inf, Er) >= np.where(np.isnan(Ew), np.inf, Ew))
+    assert np.allclose(V[Rl], Er[Rl], equal_nan=True)
     # 같은 조건이면 Contour 격자값과 같다: TT 기준이면 Contour 와 그대로, Worst 기준이면 worst corner 점 (Contour 는 항상 TT)
     rc = win.engine.plane(cond, "nbl", ns, "wl_ratio", ws, z_t,
                           by_mode=None if basis == "TT" else win._by_mode(), improve_pct=win.improve)
