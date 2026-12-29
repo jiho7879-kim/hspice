@@ -384,6 +384,53 @@ def one_assist_ok(win) -> None:
     print("  NBL / CPL 하나만 사용 OK")
 
 
+def map_passfail_ok(win) -> None:
+    """Pass/Fail map: 격자점의 색 = Vmin ≤ 목표 (추정 못 한 점은 fail), 목표가 Vop 범위 밖이어도 맞는다."""
+    import numpy as np
+    from matplotlib.colors import to_rgb
+    keep = win.last["map"]
+    xa, xs, ya, ys, res, cond, z_t = keep
+    nm = "read_all"
+    r0 = res[nm]
+    ext = r0.ext.copy()
+    ext[:3] = np.nan                                            # 추정 못 한 점
+    win.last["map"] = (xa, xs, ya, ys, dict(res, **{nm: type(r0)(r0.vmin, r0.censored, ext=ext)}), cond, z_t)
+    tgt0 = win.mp_target.text()
+    win.mp_kind["pf"].click()
+    for tgt in ("0.55", "0.6", "0.95", "0.3"):
+        win.mp_target.setText(tgt)
+        win._redraw_map()
+        V = win.last["map_V"][1]
+        assert np.isnan(V[0, :3]).all()
+        fig = win.cv_map.fig
+        ax = fig.axes[0]
+        assert f"≤ {float(tgt):.3f} V" in ax.get_title(loc="left") and not fig.axes[1].axison
+        P = np.nan_to_num(V, nan=9.0) <= float(tgt)
+        t = float(tgt)
+        cs = next(c for c in ax.collections if getattr(c, "filled", False))
+        assert np.allclose(cs.get_facecolor()[0][:3], 1.0) and np.allclose(cs.get_facecolor()[1][:3], to_rgb(win.MAP_FAIL))
+        fail = cs.get_paths()[1]
+        ox = ax.get_xlim()[0] - xs[0]
+        oy = ax.get_ylim()[0] - ys[0]
+        n = 0
+        for i in range(1, len(ys) - 1):
+            for j in range(1, len(xs) - 1):
+                # 경계 바로 옆과 추정 못 한 점의 이웃은 그림 보간 / smoothing 이 섞인다
+                if abs(np.nan_to_num(V[i, j], nan=9.0) - t) < 0.02 or (i <= 2 and j <= 4):
+                    continue
+                assert fail.contains_point((xs[j] + ox, ys[i] + oy)) == (not P[i, j]), (tgt, i, j, V[i, j])
+                n += 1
+        assert n > 100, n
+    win.mp_target.setText("")
+    win._redraw_map()
+    assert "목표 Vmin" in win.status.text()
+    win.mp_target.setText(tgt0)
+    win.last["map"] = keep
+    win.mp_kind["vmin"].click()
+    assert win.cv_map.fig.axes[1].axison
+    print("  Contour Pass/Fail map OK")
+
+
 def map_basis_ok(win, wait) -> None:
     """Contour: Vtsat 이 아닌 축이 있으면 기준 (TT / Worst corner) 의 Vmin. Vtsat 평면은 기준과 상관없이 점별 Vmin."""
     import tempfile
@@ -639,6 +686,7 @@ def gui_smoke(found) -> None:
     win.mp_box.setChecked(False)              # corner box 끄기
     assert len(win.cv_map.fig.axes[0].lines) < n_box
     win.mp_box.setChecked(True)
+    map_passfail_ok(win)
     vt_map = dict(win.last)
     map_basis_ok(win, wait)
     win._store_map(*vt_map["map"], *vt_map["map_corner"], vt_map["map_raw"])
@@ -674,6 +722,8 @@ def gui_smoke(found) -> None:
     v = cor.set_index("Corner").loc["FSG", "Read · SNMR Vmin (V)"]
     assert abs(float(v) - cr["vmin"]["read_all"][i]) < 1e-4, (v, cr["vmin"]["read_all"][i])
     assert "조건" in tb
+    E = np.vstack([extended_vmin(r, vb_) for r in win.last["map"][4].values()])
+    assert np.array_equal(g["pass"].to_numpy(bool), (E <= float(win.mp_target.text())).all(axis=0))
     assert win.mp_result.isHidden()           # Contour 그림 위 설명 없음
     # 현재 조건 Vmin CSV
     win.save_point()
