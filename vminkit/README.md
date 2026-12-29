@@ -247,7 +247,10 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
   `libEGL.so.1` / `libxkbcommon` 등이 없다는 오류는 OS 의 Qt 의존 라이브러리가 빠진 것이다.
 - 축 이름·개수, 학습 범위, Vop, 기본 z 목표는 모델 `meta`(02_train 이 저장)에서 자동으로 온다. 노드나 축이 달라도
   코드를 고칠 필요가 없다. 설정으로 열면 mode 마다 `_all`(전체 데이터 모델)을 기본으로 고른다.
-- 왼쪽: 수율 목표(array Mb + yield → z, 또는 z 직접 입력)와 축별 슬라이더/입력칸. 슬라이더 끝 = 학습 데이터 범위,
+- 왼쪽: 수율 목표(array Mb + yield → z, 또는 z 직접 입력)와 공정 변수 표 (행 = Vt shift / Local / Mobility, 열 = PU / PG / PD).
+  칸을 누르면 바로 입력할 수 있고, 표 아래에 그 칸의 슬라이더와 −/+ 가 나온다. ↑/↓ 와 −/+ 는 1 mV (또는 0.01, 1 %) step.
+  막대는 기준값 눈금에서 현재 값까지 칠한다. 바뀐 칸 = 파랑, 외삽 = 주황, 되돌리기 = 화살표 또는 슬라이더 더블클릭.
+  수율 목표와 Global corner 는 제목 줄을 누르면 펼쳐진다. 조건 저장 / 열기 / 복사는 [계산] 위. 슬라이더 끝 = 학습 데이터 범위,
   범위 밖 값은 입력은 되지만 "외삽"으로 표시된다. 축은 화면에서 이름으로 보인다 (cn = NFET Vt shift,
   pu = PFET Vt shift, sk = PD,PG skew, lpu / l_com / l_sk = PFET / NFET Local variation, PD,PG Local skew,
   mpu / m_com / m_sk = PFET / NFET Mobility, PD,PG Mobility skew). 일괄 예측 CSV 열 이름은 원래 키 그대로.

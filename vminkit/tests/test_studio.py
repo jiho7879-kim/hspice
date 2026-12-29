@@ -405,6 +405,47 @@ def assist_ok(win, wait) -> None:
     win.basis = prev
 
 
+def panel_ok(win) -> None:
+    """왼쪽 공정 변수 표: 칸 선택 → 아래 편집기, 직접 입력, 슬라이더, 되돌리기, 접기."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    left = Qt.MouseButton.LeftButton
+    pg, pd, _w = win.pair_rows["cn"]
+    pu, ed = win.rows["pu"], win.cell_editor
+    QTest.mouseClick(pu, left, pos=QPoint(5, 40))
+    assert ed.cell is pu and ed.title.text() == "PU Vt shift" and pu.property("sel") == "true"
+    pu.edit.setText("-20")
+    pu.edit.editingFinished.emit()
+    assert win.values["pu"] == -20 and ed.edit.text() == "-20" and pu.is_changed and win.pending
+    ed.edit.setText("abc")                     # 잘못된 입력은 원래 값으로
+    ed.edit.editingFinished.emit()
+    assert ed.edit.text() == "-20" and win.values["pu"] == -20
+    QTest.keyClick(ed.edit, Qt.Key.Key_Up)     # 1 mV step
+    assert win.values["pu"] == -19
+    QTest.mouseClick(ed.track, left, pos=QPoint(ed.track.width() - 1, 14))
+    assert abs(win.values["pu"] - pu.hi) < 0.1 and not pu.bad
+    pu.set_value(pu.hi + 10)
+    assert pu.bad and ed.mid.text() == "외삽"
+    QTest.mouseClick(ed.btn, left)
+    assert win.values["pu"] == 0 and not pu.is_changed
+    pg.set_value(40)                           # 각각은 범위 안, PG−PD 만 밖 → 두 칸 모두 외삽
+    pd.set_value(-40)
+    assert pg.bad and pd.bad
+    pd.reset()
+    pg.reset()
+    assert not pg.bad and not pd.bad
+    win.rows["wl_ratio"].set_value(0.95)
+    win.apply_conditions()
+    assert win.pending_label.text() == "변경 1개", win.pending_label.text()
+    win.reset_values()
+    f = win.yield_fold
+    assert f.body.isHidden()
+    f.toggle()
+    assert not f.body.isHidden() and "z " in f.summary.text()
+    f.toggle()
+    print("  공정 변수 표 (선택 / 입력 / step / 슬라이더 / 되돌리기 / 외삽) OK")
+
+
 def gui_smoke(found) -> None:
     os.environ.setdefault("QT_API", "pyside6")
     from PySide6 import QtWidgets
@@ -451,6 +492,7 @@ def gui_smoke(found) -> None:
     assert "PG Vt shift" in win.cond_strip.text()
     win.reset_values()
     assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
+    panel_ok(win)
     win.set_basis("worst")
     assert win.pending                        # 기준만 바꾸면 계산하지 않는다
     win.apply_conditions()
