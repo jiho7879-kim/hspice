@@ -90,6 +90,41 @@ def from_pgpd(pg: float, pd: float) -> Tuple[float, float]:
     return (pg + pd) / 2.0, (pg - pd) / 2.0
 
 
+# EOL 열화: T0 조건에 더하는 양. Vt shift 는 mV (+ = slow, 모델 축 부호와 같음), Local 은 T0 값 대비 증가 %
+AGING_DEVICES = ("PU", "PG", "PD")
+AGING_KEYS = tuple(f"{k}_{d}" for k in ("vt", "loc") for d in AGING_DEVICES)
+
+
+def age_conditions(conds: np.ndarray, axes: Sequence[str], aging: Optional[Dict[str, float]]) -> np.ndarray:
+    """T0 조건 (N, len(axes)) → EOL 조건. aging: {"vt_PU": mV, ..., "loc_PU": %, ...} (없는 값 = 0).
+    PG / PD 열화는 모델 축 (공통, skew) 으로 바꿔 넣는다. skew 축이 없는 모델이면 PG, PD 평균만 반영."""
+    out = np.array(conds, float, copy=True)
+    if not aging:
+        return out
+    ix = {a: i for i, a in enumerate(axes)}
+    g = {k: float(aging.get(k, 0.0)) for k in AGING_KEYS}
+    if "pu" in ix:
+        out[:, ix["pu"]] += g["vt_PU"]
+    if "lpu" in ix:
+        out[:, ix["lpu"]] *= 1.0 + g["loc_PU"] / 100.0
+    for com, sk, age in (("cn", "sk", lambda v, d: v + g[f"vt_{d}"]),
+                         ("l_com", "l_sk", lambda v, d: v * (1.0 + g[f"loc_{d}"] / 100.0))):
+        if com not in ix:
+            continue
+        pg, pd = to_pgpd(out[:, ix[com]], out[:, ix[sk]] if sk in ix else 0.0)
+        c, k = from_pgpd(age(pg, "PG"), age(pd, "PD"))
+        out[:, ix[com]] = c
+        if sk in ix:
+            out[:, ix[sk]] = k
+    return out
+
+
+def age_condition(cond: Dict[str, float], aging: Optional[Dict[str, float]]) -> Dict[str, float]:
+    """한 조건의 EOL 값."""
+    ax = list(cond)
+    return dict(zip(ax, (float(v) for v in age_conditions(np.array([[cond[a] for a in ax]]), ax, aging)[0])))
+
+
 def axis_label(name: str) -> str:
     return AXIS_INFO.get(name, (name, ""))[0]
 
@@ -641,6 +676,17 @@ class Engine:
                     bad.append(a)
         return bad
 
+    def out_mask(self, conds: np.ndarray, axes: Sequence[str]) -> np.ndarray:
+        """조건마다 학습 범위 밖인 축이 있는가 (모델 하나라도)."""
+        bad = np.zeros(len(conds), bool)
+        for s in self.slots.values():
+            for j, a in enumerate(axes):
+                if a in s.axes and a in s.ranges and a not in s.fixed:
+                    lo, hi = s.ranges[a]
+                    tol = 1e-9 * max(1.0, abs(hi - lo))
+                    bad |= (conds[:, j] < lo - tol) | (conds[:, j] > hi + tol)
+        return bad
+
     # -- 내부 -------------------------------------------------------------------
     @staticmethod
     def _matrix(slot: ModelSlot, conds: np.ndarray, cond_axes: Sequence[str], vops: np.ndarray) -> np.ndarray:
@@ -703,11 +749,12 @@ class Engine:
     def plane_uncorrected(self, cond: Dict[str, float], xa: str, xs: np.ndarray, ya: str, ys: np.ndarray,
                           z_target: float, progress: Optional[Callable[[float], None]] = None,
                           by_mode: Optional[Dict[str, Dict[str, Any]]] = None,
-                          improve_pct: float = 0.0) -> Dict[str, VminResult]:
+                          improve_pct: float = 0.0,
+                          aging: Optional[Dict[str, float]] = None) -> Dict[str, VminResult]:
         """보정 전 (메인 모델 그대로) 평면 — 보정 후와 겹쳐 비교용."""
         self._tl.corr = "off"          # 이 스레드에서만 (GUI 의 선택값은 건드리지 않음)
         try:
-            return self.plane(cond, xa, xs, ya, ys, z_target, progress, by_mode, improve_pct)
+            return self.plane(cond, xa, xs, ya, ys, z_target, progress, by_mode, improve_pct, aging)
         finally:
             self._tl.corr = None
 
@@ -795,12 +842,15 @@ class Engine:
 
     def sweep(self, cond: Dict[str, float], axis: str, values: np.ndarray, z_target: float,
               progress: Optional[Callable[[float], None]] = None,
-              by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0) -> Dict[str, VminResult]:
-        """한 축 sweep. by_mode 를 주면 각 점에서 worst corner 기준 Vmin."""
+              by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0,
+              aging: Optional[Dict[str, float]] = None) -> Dict[str, VminResult]:
+        """한 축 sweep. by_mode 를 주면 각 점에서 worst corner 기준 Vmin.
+        aging 을 주면 각 점을 T0 값으로 보고 EOL 열화를 더한 Vmin."""
         ax = list(cond.keys())
         base = np.array([cond[a] for a in ax], float)
         conds = np.tile(base, (len(values), 1))
         conds[:, ax.index(axis)] = values
+        conds = age_conditions(conds, ax, aging)
         out = {}
         names = list(self.slots)
         for i, nm in enumerate(names):
@@ -813,14 +863,17 @@ class Engine:
 
     def plane(self, cond: Dict[str, float], xa: str, xs: np.ndarray, ya: str, ys: np.ndarray, z_target: float,
               progress: Optional[Callable[[float], None]] = None,
-              by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0) -> Dict[str, VminResult]:
-        """두 축 평면. by_mode 를 주면 각 격자점을 TT 로 보고 worst corner 기준 Vmin (보간 없이 직접 계산)."""
+              by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0,
+              aging: Optional[Dict[str, float]] = None) -> Dict[str, VminResult]:
+        """두 축 평면. by_mode 를 주면 각 격자점을 TT 로 보고 worst corner 기준 Vmin (보간 없이 직접 계산).
+        aging 은 sweep 과 같다 (xs, ys = T0 값)."""
         ax = list(cond.keys())
         base = np.array([cond[a] for a in ax], float)
         XX, YY = np.meshgrid(xs, ys)
         conds = np.tile(base, (XX.size, 1))
         conds[:, ax.index(xa)] = XX.ravel()
         conds[:, ax.index(ya)] = YY.ravel()
+        conds = age_conditions(conds, ax, aging)
         out = {}
         names = list(self.slots)
         for i, nm in enumerate(names):

@@ -23,7 +23,7 @@ from core.axes import MODEL_AXES  # noqa: E402
 from core.config import z_target  # noqa: E402
 from core.gp import Surrogate  # noqa: E402
 from core.studio_engine import (Engine, chip_vmin, crossings, discover_models,  # noqa: E402
-                                effective_vmin, load_model, z_from_yield)
+                                age_condition, age_conditions, effective_vmin, load_model, z_from_yield)
 
 spec = importlib.util.spec_from_file_location("studio", ROOT / "04_studio.py")
 studio = importlib.util.module_from_spec(spec)
@@ -115,6 +115,8 @@ def main() -> None:
         assert eng.vop_bounds() == (0.4, 0.8)
         cond = {a: eng.default_value(a) for a in eng.axes()}
         assert cond["cn"] == 0 and cond["lpu"] == 1 and cond["wl_ratio"] == 1 and cond["nbl"] == 0, cond
+
+        eol_engine_ok(eng, cond)
 
         # z: 설정과 같은 식
         assert abs(z_from_yield(128, 0.99) - z_target({"array_mb": 128, "yield": 0.99})) < 1e-12
@@ -352,6 +354,106 @@ def main() -> None:
         else:
             print("  (DISPLAY 또는 PySide6 없음: 화면 시험은 건너뜀)")
     print("OK test_studio")
+
+
+AGING = {"vt_PU": 25.0, "vt_PG": 8.0, "vt_PD": 12.0, "loc_PU": 6.0, "loc_PG": 4.0, "loc_PD": 10.0}
+
+
+def eol_engine_ok(eng, cond) -> None:
+    """EOL 열화: PU / PG / PD 별로 넣은 값이 모델 축에 맞게 들어가고 sweep / plane 이 점별 계산과 같다."""
+    c = dict(cond, cn=5.0, sk=15.0, pu=-3.0, lpu=0.9, l_com=1.1, l_sk=0.05)      # PG 20 / PD -10, Local PG 1.15 / PD 1.05
+    e = age_condition(c, AGING)
+    assert abs(e["pu"] - 22) < 1e-9 and abs(e["cn"] + e["sk"] - 28) < 1e-9 and abs(e["cn"] - e["sk"] - 2) < 1e-9, e
+    assert abs(e["lpu"] - 0.954) < 1e-9 and abs(e["l_com"] + e["l_sk"] - 1.15 * 1.04) < 1e-9 \
+        and abs(e["l_com"] - e["l_sk"] - 1.05 * 1.1) < 1e-9, e
+    assert {a for a in c if e[a] != c[a]} == {"pu", "cn", "sk", "lpu", "l_com", "l_sk"}
+    assert age_condition(c, None) == c
+    assert np.allclose(age_conditions(np.array([[1.0, 1.0]]), ["cn", "mpu"], AGING), [[11.0, 1.0]])   # skew 축 없는 모델
+    xs, ys = np.array([-10.0, 0.0, 10.0]), np.array([0.95, 1.05])
+    sw = eng.sweep(c, "l_com", ys, Z, aging=AGING)
+    pl = eng.plane(c, "cn", xs, "l_com", ys, Z, aging=AGING)
+    for n, s in eng.slots.items():
+        for j, y in enumerate(ys):
+            one = eng.vmin_batch(s, [list(age_condition(dict(c, l_com=y), AGING).values())], list(c), Z)
+            assert np.allclose(sw[n].ext[j], one.ext[0], atol=1e-9)
+            one = eng.vmin_batch(s, [list(age_condition(dict(c, l_com=y, cn=x), AGING).values()) for x in xs], list(c), Z)
+            assert np.allclose(pl[n].ext.reshape(2, 3)[j], one.ext, atol=1e-9)
+    assert not eng.out_mask(np.array([list(cond.values())]), list(cond))[0]
+    assert eng.out_mask(np.array([list(age_condition(dict(cond, pu=50.0), AGING).values())]), list(cond))[0]
+    print("  EOL 열화 → 모델 축, sweep / plane OK")
+
+
+def eol_ok(win, wait) -> None:
+    """[T0 | EOL]: 현재 조건 / 단일축 / Contour 에서 T0 과 EOL 을 함께 보고, T0 로 되돌리면 원래 화면."""
+    import tempfile
+    app_vmin = win.kpi["write_all"]["val"].text()
+    assert all(w.isHidden() for w in win.eol_cells)
+    win.set_eol(True)
+    assert win.pending and win.folds["EOL 열화"]                    # 아직 값이 없으면 입력칸을 펼친다
+    for k, v in dict(AGING, gb=50).items():
+        win.eol_edits[k].setText(str(v))
+        win.eol_edits[k].editingFinished.emit()
+    win.eol_edits["gb"].setText("-5")                               # 잘못된 값은 되돌린다
+    win.eol_edits["gb"].editingFinished.emit()
+    assert win.eol["gb"] == 50 and win.eol_edits["gb"].text() == "50"
+    win.pr_target.setText("0.5")
+    win.apply_conditions()
+    aged = age_condition(win.cond(), AGING)
+    s = win.engine.slots["write_all"]
+    want = win.engine.curves(s, aged, win.z_target())["vmin"]
+    assert win.kpi["write_all"]["val"].text() == f"{want:.3f} V" and win.kpi["write_all"]["t0"].text() == app_vmin
+    assert not any(w.isHidden() for w in win.eol_cells) and win.pr_target_eol.text() == "0.550"
+    v0, v1 = (v for v, _ in win.last["eol_kpi"])
+    for w, m in zip(win.pr_margin, (0.5 - v0, 0.55 - v1)):
+        assert w.text() == f"{m * 1e3:+.0f}  " + ("PASS" if m >= 0 else "FAIL"), (w.text(), m)
+    win.pr_target.setText("0.45")
+    win.pr_target.textEdited.emit("0.45")                           # 목표만 바꾸면 바로
+    assert "FAIL" in win.pr_margin[0].text() and win.pr_target_eol.text() == "0.500"
+    # 단일축: 가로축 = T0 값
+    save, td = win._save_csv, tempfile.mkdtemp()
+    win._save_csv = lambda title, name: os.path.join(td, name)
+    win.save_point()
+    tp = read_tables(os.path.join(td, "vmin_point.csv"))
+    assert list(tp["Vmin"]["시점"]) == ["T0"] * 3 + ["EOL"] * 3 and "Global corner Vmin (V) EOL" in tp, tp
+    win.sw_axis.setCurrentText("cn")
+    win.sw_target.setText("0.5")
+    win.last.pop("sweep", None)
+    win.run_sweep()
+    assert wait(lambda: not win.busy and "sweep" in win.last)
+    eol, res0 = win.last["sweep_eol"]
+    assert eol["gb"] == 0.05 and res0 is not None and "모두 만족" in win.sw_result.text()
+    win.save_sweep()
+    tw = read_tables(os.path.join(td, "vmin_sweep.csv"))
+    assert "T0 Vmin (Read / Write max) (V)" in tw["Vmin"] and "EOL PU Vt shift (mV)" in set(tw["조건"]["항목"])
+    assert "축 외삽" in str(tw["Vmin"]["비고"].iloc[-1])              # 열화를 더하면 학습 범위 밖
+    # Contour: 색 = EOL Vmin, corner box 숫자도 EOL
+    win.mp_x.setCurrentText("cn")
+    win.mp_y.setCurrentText("pu")
+    win.mp_target.setText("0.5")
+    win.last.pop("map", None)
+    win.run_map()
+    assert wait(lambda: not win.busy and "map" in win.last)
+    map_labels_match(win)
+    ax = win.cv_map.fig.axes[0]
+    leg = [t.get_text() for a in win.cv_map.fig.axes if a.get_legend() for t in a.get_legend().get_texts()]
+    assert ax.get_title(loc="left").startswith("EOL") and {"EOL target 0.550 V", "T0 target 0.500 V"} <= set(leg), leg
+    win.save_map()
+    win._save_csv = save
+    tm = read_tables(os.path.join(td, "vmin_contour.csv"))
+    g = next(v for k, v in tm.items() if k.startswith("격자"))
+    for c, t in (("", 0.55), ("T0 ", 0.5)):                          # pass = 그 시점의 목표로 판정
+        v = pd.to_numeric(g[f"{c}Vmin (Read / Write max) (V)"], errors="coerce").to_numpy()
+        far = np.abs(v - t) > 1e-3
+        assert ((v <= t) == g[f"{c}pass"].astype(str).eq("True").to_numpy())[far].all() and (v <= t).any(), c
+    win.mp_kind["pf"].click()
+    assert "≤ 0.550 V" in win.cv_map.fig.axes[0].get_title(loc="left")
+    win.mp_kind["vmin"].click()
+    win.set_eol(False)
+    win.apply_conditions()
+    assert win.kpi["write_all"]["val"].text() == app_vmin and all(w.isHidden() for w in win.eol_cells)
+    win.last.pop("map")
+    win.last.pop("sweep")
+    print("  EOL 분석 (현재 조건 / 단일축 / Contour, CSV) OK")
 
 
 def one_assist_ok(win) -> None:
@@ -652,6 +754,8 @@ def gui_smoke(found) -> None:
     assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
     panel_ok(win)
     one_assist_ok(win)
+    win.apply_conditions()
+    eol_ok(win, wait)
     win.set_basis("worst")
     assert win.pending                        # 기준만 바꾸면 계산하지 않는다
     win.apply_conditions()
