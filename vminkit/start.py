@@ -714,7 +714,7 @@ def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:
         args = ["--config", cfg_path or cfg["_path"]] + (["--resubmit"] if cl["unknown"] else [])
         for d in dirs:
             args += ["--dir", str(d)]
-        run("00s_simulate.py", args)
+        run_one("00s_simulate.py", args)        # 폴더를 직접 주므로 대상마다 반복하지 않는다 (두 번 제출 방지)
         tr = sim.make_tracker(cfg, dirs)        # 새 제출 기록을 읽는다
 
 
@@ -761,6 +761,7 @@ def m_all(c: str, cfg) -> None:
     for t, g, s in order[0] + order[1]:
         if not step(t, s):
             return
+    # cell 마다 차례로 기다린다: 어떤 결과 파일을 남기고 어떤 부산물을 지울지는 그 cell 의 설정으로 정해진다
     for t, g, s in order[1]:
         if s.done():
             continue
