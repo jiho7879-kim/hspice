@@ -877,6 +877,10 @@ if _QT:
             self.improve = 0.0
             self.basis = "tt"                                  # 'tt' | 'worst' (현재 조건·sweep·Contour 탭 공통)
             self.basis_btns: List[tuple] = []
+            from core.studio_engine import AGING_KEYS
+            self.eol_on = False                                # T0 / EOL (현재 조건·단일축·Contour 탭 공통)
+            self.eol = {k: 0.0 for k in AGING_KEYS + ("gb",)}  # EOL 열화량 + Guard band (mV)
+            self.eol_btns: List[tuple] = []
             self.pending = False
             self.folds: Dict[str, bool] = {}                   # 접는 묶음 제목 → 펼침
             self.sel_cell = ""                                 # 표에서 선택한 칸 이름
@@ -1342,6 +1346,8 @@ if _QT:
                     self.rows[a] = r
                     l.addWidget(r)
             line()
+            self._eol_section(l, axes)
+            line()
             self._corner_section(l)
             l.addStretch(1)
             self._sync_rows()
@@ -1412,6 +1418,134 @@ if _QT:
         def _select_cell(self, c: "AxisCell") -> None:
             self.sel_cell = c.name
             self.cell_editor.bind(c)
+
+        # -- EOL ---------------------------------------------------------------------
+        def _eol_section(self, l, axes: List[str]) -> None:
+            """EOL 열화량 (행 = Vt shift / Local, 열 = PU / PG / PD) 과 Guard band."""
+            from core.studio_engine import AGING_DEVICES
+            self.eol_fold = Fold("EOL 열화", self.folds,
+                                 "T0 조건에 더하는 열화량\nVt shift: + = slow\nLocal: T0 값 대비 증가율\n"
+                                 "EOL 목표 Vmin = T0 목표 Vmin + Guard band")
+            l.addWidget(self.eol_fold)
+            g = QW.QGridLayout()
+            g.setHorizontalSpacing(6)
+            g.setVerticalSpacing(5)
+            self.eol_edits: Dict[str, Any] = {}
+
+            def edit(key: str, row: int, col: int) -> None:
+                e = QW.QLineEdit(_fmt(self.eol[key], 2))
+                e.setAlignment(Qt.AlignmentFlag.AlignRight)
+                e.editingFinished.connect(lambda k=key: self._on_eol(k))
+                g.addWidget(e, row, col)
+                self.eol_edits[key] = e
+            for j, d in enumerate(AGING_DEVICES):
+                h = _lab(d, "bold")
+                h.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                g.addWidget(h, 0, j + 1)
+                g.setColumnStretch(j + 1, 1)
+            for i, (kind, lab, unit, pu, com) in enumerate((("vt", "Vt shift", "mV", "pu", "cn"),
+                                                            ("loc", "Local", "%", "lpu", "l_com"))):
+                g.addWidget(_lab(lab), i + 1, 0)
+                g.addWidget(_lab(unit, "muted"), i + 1, 4)
+                for j, d in enumerate(AGING_DEVICES):
+                    edit(f"{kind}_{d}", i + 1, j + 1)
+                    self.eol_edits[f"{kind}_{d}"].setEnabled((pu if d == "PU" else com) in axes)
+            g.addWidget(_lab("Guard band"), 3, 0)
+            edit("gb", 3, 1)
+            g.addWidget(_lab("mV", "muted"), 3, 2)
+            self.eol_fold.lay.addLayout(g)
+            self._eol_head()
+
+        def _eol_head(self) -> None:
+            v = self.eol
+            t = []
+            for kind, lab in (("vt", "Vt"), ("loc", "Local")):
+                xs = [v[f"{kind}_{d}"] for d in ("PU", "PG", "PD")]
+                if any(xs):
+                    t.append(f"{lab} " + "/".join(_fmt(x, 2) for x in xs))
+            if v["gb"]:
+                t.append(f"GB {_fmt(v['gb'], 2)}")
+            self.eol_fold.summary.setText(" · ".join(t) or "입력 없음")
+
+        def _on_eol(self, key: str) -> None:
+            try:
+                v = float(self.eol_edits[key].text())
+                if not math.isfinite(v) or (key.startswith("loc") and v <= -100) or (key == "gb" and v < 0):
+                    raise ValueError
+            except ValueError:
+                v = self.eol[key]
+                self.set_status("EOL 입력값을 확인하세요", "bad")
+            self.eol_edits[key].setText(_fmt(v, 2))
+            if v == self.eol[key]:
+                return
+            self.eol[key] = v
+            self._eol_head()
+            self.set_status("")
+            if self.eol_on:
+                self._mark_pending()
+                self._mark_eol_stale()
+
+        def _eol_toggle(self, row) -> None:
+            """[T0 | EOL] 버튼. 탭마다 하나씩 있고 서로 같이 움직인다."""
+            _l, _b, btns = self._segment(row, "시점", (("t0", "T0"), ("eol", "EOL")),
+                                         lambda k: self.set_eol(k == "eol"))
+            btns[1].setToolTip("EOL: T0 조건 + EOL 열화, 목표 Vmin = T0 목표 + Guard band")
+            self.eol_btns.append(tuple(btns))
+            self._sync_eol()
+
+        def _sync_eol(self) -> None:
+            alive = []
+            for b0, b1 in self.eol_btns:
+                try:
+                    b0.setChecked(not self.eol_on)
+                    b1.setChecked(self.eol_on)
+                    alive.append((b0, b1))
+                except RuntimeError:       # 화면을 다시 만들며 지워진 버튼
+                    pass
+            self.eol_btns = alive
+
+        def set_eol(self, on: bool) -> None:
+            changed = on != self.eol_on
+            self.eol_on = on
+            self._sync_eol()
+            if on and not any(self.eol.values()):      # 아직 열화량을 안 넣음 → 입력칸을 펼쳐 준다
+                if not self.folds.get(self.eol_fold.key, False):
+                    self.eol_fold.toggle()
+                QW.QApplication.processEvents(QtCore.QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+                self.side.ensureWidgetVisible(self.eol_fold)
+                self.eol_edits["vt_PU"].setFocus()
+                self.eol_edits["vt_PU"].selectAll()
+                self.set_status("왼쪽 EOL 열화에 Vt shift, Local, Guard band 를 입력하세요", "warn")
+            if changed:
+                self._mark_pending()
+                self._mark_eol_stale()
+
+        def _mark_eol_stale(self) -> None:
+            """EOL 을 쓰는 단일축 / Contour 만 '조건 변경됨' (Assist, 민감도는 T0 그대로)."""
+            self.dirty["sweep"] = True
+            self._mark_map_stale()
+            if "sweep" in self.last:
+                self.sw_result.setText("조건 변경됨")
+                self.sw_result.setVisible(True)
+                self.sw_result.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
+
+        def _eol(self) -> Optional[Dict[str, Any]]:
+            """EOL 분석이면 {"aging": 열화량, "gb": Guard band (V)}, T0 면 None."""
+            if not self.eol_on:
+                return None
+            return {"aging": {k: v for k, v in self.eol.items() if k != "gb"}, "gb": self.eol["gb"] / 1e3}
+
+        @staticmethod
+        def _eol_info(eol: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+            """CSV 조건 표에 넣는 EOL 입력값."""
+            if eol is None:
+                return {"시점": "T0"}
+            out: Dict[str, Any] = {"시점": "EOL"}
+            for k, v in eol["aging"].items():
+                kind, d = k.split("_")
+                out[f"EOL {d} " + ("Vt shift (mV)" if kind == "vt" else "Local 증가 (%)")] = v
+            out["Guard band (mV)"] = round(eol["gb"] * 1e3, 6)
+            return out
 
         def _corner_section(self, l) -> None:
             self.corner_fold = Fold("Global corner", self.folds,
@@ -1563,8 +1697,8 @@ if _QT:
                 self.refresh()
 
         # -- 기준 (TT / worst corner) ------------------------------------------------------
-        def _basis_toggle(self, row) -> List[Any]:
-            """[TT | Worst corner] 버튼. 탭마다 하나씩 있고 서로 같이 움직인다. → 만든 위젯 (숨길 때 쓴다)."""
+        def _segment(self, row, title: str, options, cb: Callable) -> tuple:
+            """이름 + 이어 붙인 선택 버튼. options = ((key, 글자), ...). → (이름표, 틀, [버튼])."""
             box = QW.QFrame()
             box.setObjectName("seg")
             bl = QW.QHBoxLayout(box)
@@ -1572,23 +1706,28 @@ if _QT:
             bl.setSpacing(0)
             grp = QW.QButtonGroup(box)
             grp.setExclusive(True)
-            bt = QW.QPushButton("TT")
-            bw = QW.QPushButton("Worst corner")
-            for key, b in (("tt", bt), ("worst", bw)):
+            btns = []
+            for key, text in options:
+                b = QW.QPushButton(text)
                 b.setObjectName("segbtn")
                 b.setCheckable(True)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
-                b.clicked.connect(lambda _=False, k=key: self.set_basis(k))
+                b.clicked.connect(lambda _=False, k=key: cb(k))
+                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(text) + 30)
                 grp.addButton(b)
                 bl.addWidget(b)
-            bt.setToolTip("TT: 설정 공정 point 의 Vmin")
+                btns.append(b)
             box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
-            for b in (bt, bw):
-                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(b.text()) + 30)
-            lab = _lab("기준")
+            lab = _lab(title)
             row.addWidget(lab)
             row.addWidget(box)
             row.addSpacing(10)
+            return lab, box, btns
+
+        def _basis_toggle(self, row) -> List[Any]:
+            """[TT | Worst corner] 버튼. 탭마다 하나씩 있고 서로 같이 움직인다. → 만든 위젯 (숨길 때 쓴다)."""
+            lab, box, (bt, bw) = self._segment(row, "기준", (("tt", "TT"), ("worst", "Worst corner")), self.set_basis)
+            bt.setToolTip("TT: 설정 공정 point 의 Vmin")
             self.basis_btns.append((bt, bw))
             self._sync_basis()
             return [lab, box]
@@ -1791,11 +1930,23 @@ if _QT:
         # ---- 예측 ----
         def _build_pred(self, lay) -> None:
             # 위 한 줄: 왼쪽 = Read / Write / Vmin, 오른쪽 = Global corner 표. 나머지 높이는 모두 Vop 곡선.
+            # 창이 낮으면 곡선을 찌그러뜨리지 않고 스크롤.
+            sc = QW.QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setFrameShape(QW.QFrame.Shape.NoFrame)
+            inner = QW.QWidget()
+            inner.setObjectName("tabpage")
+            sc.setWidget(inner)
+            lay.addWidget(sc)
+            lay = QW.QVBoxLayout(inner)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(12)
             self.pred_top = QW.QHBoxLayout()
             self.pred_top.setSpacing(10)
             lay.addLayout(self.pred_top)
             card, cl = _card((14, 10, 14, 10))
             row = QW.QHBoxLayout()
+            self._eol_toggle(row)
             self._basis_toggle(row)
             row.addStretch(1)
             row.addWidget(_btn("CSV 내보내기", self.save_point, "small"))
@@ -1803,9 +1954,20 @@ if _QT:
             g = QW.QGridLayout()
             g.setHorizontalSpacing(12)
             g.setVerticalSpacing(2)
-            g.setColumnStretch(3, 1)
+            g.setColumnStretch(5, 1)
             cl.addLayout(g, 1)
             self.kpi: Dict[str, Dict[str, Any]] = {}
+            # EOL 분석이면 T0 / EOL / 차이 열과 목표 Vmin, 마진 줄이 더 나온다
+            self.eol_cells: List[Any] = []
+            right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
+            def eol_cell(w, i: int, j: int):
+                g.addWidget(w, i, j, right if j > 1 else Qt.AlignmentFlag.AlignVCenter)
+                self.eol_cells.append(w)
+                w.setVisible(False)
+                return w
+            for j, t in ((2, "T0"), (3, "EOL"), (4, "Δ")):
+                eol_cell(_lab(t, "bold"), 0, j)
             names = list(self.engine.slots)
             for i, n in enumerate(names + (["__chip__"] if len(names) > 1 else [])):
                 bar = QW.QFrame()
@@ -1816,13 +1978,26 @@ if _QT:
                 else:
                     s = self.engine.slots[n]
                     title = s.title + (f"  {s.temperature:g}°C" if s.temperature is not None else "")
-                k = {"val": _lab("—", "kpi"), "sub": _lab("", "muted")}
+                k = {"val": _lab("—", "kpi"), "sub": _lab("", "muted"), "t0": eol_cell(_lab("", "kpi"), i + 1, 2),
+                     "dv": eol_cell(_lab("", "bold"), i + 1, 4)}
                 name = _lab(title, "bold")
                 if n == "__chip__":
                     name.setToolTip("Read / Write 중 높은 값")
-                for j, w in enumerate((bar, name, k["val"], k["sub"])):
-                    g.addWidget(w, i, j, Qt.AlignmentFlag.AlignVCenter)
+                for j, w in ((0, bar), (1, name), (3, k["val"]), (5, k["sub"])):
+                    g.addWidget(w, i + 1, j, right if j == 3 else Qt.AlignmentFlag.AlignVCenter)
                 self.kpi[n] = k
+            nr = len(self.kpi) + 1
+            self.pr_target = QW.QLineEdit(_fmt(round(sum(self.engine.vop_bounds()) / 2, 2), 3))
+            self.pr_target.setFixedWidth(66)
+            self.pr_target.setAlignment(Qt.AlignmentFlag.AlignRight)
+            self.pr_target.setToolTip("T0 목표 Vmin (Guard band 포함)")
+            self.pr_target.textEdited.connect(lambda *_: self._draw_margin())
+            eol_cell(_lab("목표 Vmin (V)", "bold"), nr, 1)
+            eol_cell(self.pr_target, nr, 2)
+            self.pr_target_eol = eol_cell(_lab("", "bold"), nr, 3)
+            self.pr_gb = eol_cell(_lab("", "bold"), nr, 4)
+            eol_cell(_lab("마진 (mV)", "bold"), nr + 1, 1)
+            self.pr_margin = (eol_cell(_lab("", "bold"), nr + 1, 2), eol_cell(_lab("", "bold"), nr + 1, 3))
             self.pred_top.addWidget(card)
 
             # Global corner 표 (corners.json 이 있을 때)
@@ -1846,6 +2021,7 @@ if _QT:
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_pred.fig, "vop_curves"), "small"))
             cl.addLayout(row)
             self.cv_pred = Canvas((10, 3.6))
+            self.cv_pred.setMinimumHeight(190)
             cl.addWidget(self.cv_pred, 1)
             lay.addWidget(card, 1)
 
@@ -1921,7 +2097,7 @@ if _QT:
             t.resizeRowsToContents()
             hh = max(hd.height(), hd.sizeHint().height())
             t.setFixedHeight(hh + t.verticalHeader().length() + 2 * t.frameWidth() + 4)
-            self.corner_head.setText("Global corner Vmin (V)" + (f"  ·  개선 {_fmt(self.improve, 2)} %" if self.improve
+            self.corner_head.setText("Global corner Vmin (V)" + ("  ·  EOL" if self.eol_on else "") + (f"  ·  개선 {_fmt(self.improve, 2)} %" if self.improve
                                                                 else ""))
             return r
 
@@ -1945,12 +2121,20 @@ if _QT:
             import numpy as np
             from core.studio_engine import status_text
             vlo, vhi = self.engine.vop_bounds()
-            cond = self.cond()
+            from core.studio_engine import age_condition
+            cond0, eol = self.cond(), self._eol()
+            cond = age_condition(cond0, eol["aging"]) if eol else cond0
             cr = self._draw_corners(cond, z_t)
             worst = self._by_mode() is not None
             pts = self._pred_points(cond, cr)
             res = {n: self.engine.curves(s, pts[n][1], z_t) for n, s in self.engine.slots.items()}
             self.last["curves"] = res
+            pts0, res0 = pts, None
+            if eol:                                        # 비교용 T0
+                cr0 = self.engine.corner_vmin(cond0, self.corner_sets, self.improve, z_t) if worst else None
+                pts0 = self._pred_points(cond0, cr0)
+                res0 = {n: self.engine.curves(s, pts0[n][1], z_t) for n, s in self.engine.slots.items()}
+            self.last["curves_t0"] = res0
             eff = {}
             for n, r in res.items():
                 s = self.engine.slots[n]
@@ -1961,7 +2145,7 @@ if _QT:
                 _repolish(k["val"])
                 k["sub"].setText(f"<b>{pts[n][0]}</b>" if worst else "")
                 eff[n] = vlo if r["censored"] else r["vmin"]
-            self.last["pred"] = {"cond": dict(cond), "z": z_t, "basis": "Worst corner" if worst else "TT",
+            self.last["pred"] = {"cond": dict(cond0), "eol": eol, "pts0": pts0, "res0": res0, "z": z_t, "basis": "Worst corner" if worst else "TT",
                                  "pts": pts, "res": res, "corner": cr, "improve": self.improve}
             if "__chip__" in self.kpi:
                 k = self.kpi["__chip__"]
@@ -1973,6 +2157,7 @@ if _QT:
                     k["val"].setText(status_text(eff[nb], all(res[n]["censored"] for n in eff), vlo, vhi))
                     k["val"].setObjectName("kpi")
                 _repolish(k["val"])
+            self._draw_eol_kpi(res, res0)
 
             fig = self.cv_pred.fig
             fig.clear()
@@ -1985,6 +2170,9 @@ if _QT:
                 if nbl and self.engine.applies(s, "nbl"):
                     lab += f"  (+NBL {_fmt(nbl, 2)} %)"
                 v = r["vop"]
+                if res0:
+                    for ax, key in zip(axs, ("mu", "sigma", "z")):
+                        ax.plot(v, res0[n][key], color=c, lw=1.3, ls="--", alpha=0.6)
                 axs[0].plot(v, r["mu"], color=c, lw=2, label=lab)
                 axs[1].plot(v, r["sigma"], color=c, lw=2, label=lab)
                 axs[2].plot(v, r["z"], color=c, lw=2, label=lab)
@@ -2001,8 +2189,66 @@ if _QT:
                 ax.set_title(t, loc="left")
                 ax.set_xlabel("Vop (V)")
                 ax.set_xlim(vlo, vhi)
+            if res0:
+                axs[0].plot([], [], color=C["muted"], lw=2, label="EOL")
+                axs[0].plot([], [], color=C["muted"], lw=1.3, ls="--", label="T0")
             axs[0].legend(loc="upper left")
             self.cv_pred.draw()
+
+        def _draw_eol_kpi(self, res, res0) -> None:
+            """현재 조건 Vmin 의 T0 / EOL 비교 칸. res0 이 없으면 (T0 분석) 숨긴다."""
+            import numpy as np
+            from core.studio_engine import status_text
+            for w in self.eol_cells:
+                w.setVisible(res0 is not None)
+            self.last.pop("eol_kpi", None)
+            if res0 is None:
+                return
+            vlo, vhi = self.engine.vop_bounds()
+
+            def values(rr) -> Dict[str, tuple]:
+                """이름 → (Vmin, 하한 통과). fail = NaN. Vmin 줄은 Read / Write 중 높은 값."""
+                d = {n: (vlo if r["censored"] else r["vmin"], r["censored"]) for n, r in rr.items()}
+                bad = [t for t in d.values() if not np.isfinite(t[0])]
+                d["__chip__"] = bad[0] if bad else max(d.values(), key=lambda t: (t[0], not t[1]))
+                return d
+            v0, v1 = values(res0), values(res)
+            for n, k in self.kpi.items():
+                (a, ca), (b, cb) = v0[n], v1[n]
+                k["t0"].setText(status_text(math.nan if ca else a, ca, vlo, vhi))
+                k["t0"].setObjectName("kpi" if np.isfinite(a) else "kpibad")
+                _repolish(k["t0"])
+                # 한쪽이라도 Vop 범위 밖이면 차이를 알 수 없다
+                k["dv"].setText("—" if ca or cb or not np.isfinite(a + b) else f"{(b - a) * 1e3:+.0f} mV")
+            self.last["eol_kpi"] = (v0["__chip__"], v1["__chip__"])
+            self._draw_margin()
+
+        def _draw_margin(self) -> None:
+            """목표 Vmin (T0 → EOL = T0 + Guard band) 과 마진. 목표만 바꾸면 다시 계산하지 않는다."""
+            import numpy as np
+            if "eol_kpi" not in self.last:
+                return
+            gb = self.last["pred"]["eol"]["gb"]
+            try:
+                tgt = float(self.pr_target.text())
+            except ValueError:
+                tgt = math.nan
+            ok = math.isfinite(tgt)
+            self.pr_target_eol.setText(f"{tgt + gb:.3f}" if ok else "—")
+            self.pr_gb.setText(f"{gb * 1e3:+.0f} mV")
+            vlo, vhi = self.engine.vop_bounds()
+            for w, (v, cens), t in zip(self.pr_margin, self.last["eol_kpi"], (tgt, tgt + gb)):
+                if not ok:
+                    w.setText("—")
+                    w.setStyleSheet("")
+                    continue
+                fail = not np.isfinite(v)
+                m = (t - (vhi if fail else v)) * 1e3
+                # 범위 밖: Vmin 이 Vop 하한 이하면 마진은 m 이상, 상한 초과면 m 미만
+                unknown = (cens and m < 0) or (fail and m > 0)
+                w.setText("—" if unknown else ("≥ " if cens else "< " if fail else "") + f"{m:+.0f}"
+                          + ("  FAIL" if m < 0 or fail else "  PASS"))
+                w.setStyleSheet("" if unknown else f"color:{C['bad'] if m < 0 or fail else C['ok']};")
 
         # ---- sweep ----
         def _controls(self):
@@ -2032,11 +2278,16 @@ if _QT:
                 e.setAlignment(Qt.AlignmentFlag.AlignRight)
                 e.returnPressed.connect(self.run_sweep)
                 self._field(row, lab, e, w)
-            self._basis_toggle(row)
             row.addWidget(_btn("계산", self.run_sweep, "accent"))
             row.addStretch(1)
             row.addWidget(_btn("CSV 내보내기", self.save_sweep, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sw.fig, "sweep"), "small"))
+            row2 = QW.QHBoxLayout()
+            row2.setSpacing(6)
+            card.layout().addLayout(row2)
+            self._eol_toggle(row2)
+            self._basis_toggle(row2)
+            row2.addStretch(1)
             self.sw_axis.currentTextChanged.connect(lambda *_: (self._sweep_defaults(), self._mark_stale_tabs()))
             self._sweep_defaults()
             lay.addWidget(card)
@@ -2068,11 +2319,19 @@ if _QT:
             xs = np.linspace(lo, hi, n)
             cond, z_t = self.cond(), self.z_target()
             bm, imp, basis = self._by_mode(), self.improve, self._basis_text()
-            self._run(f"단일축 ({basis})",
-                      lambda p: self.engine.sweep(cond, a, xs, z_t, p, by_mode=bm, improve_pct=imp),
-                      lambda res: self._draw_sweep(a, xs, res, cond, tgt, z_t, basis))
+            eol = self._eol()
 
-        def _draw_sweep(self, a: str, xs, res, cond, tgt, z_t, basis: str = "TT") -> None:
+            def work(p):
+                if eol is None:
+                    return self.engine.sweep(cond, a, xs, z_t, p, by_mode=bm, improve_pct=imp), None
+                return (self.engine.sweep(cond, a, xs, z_t, lambda f: p(f / 2), by_mode=bm, improve_pct=imp,
+                                          aging=eol["aging"]),
+                        self.engine.sweep(cond, a, xs, z_t, lambda f: p(0.5 + f / 2), by_mode=bm, improve_pct=imp))
+            self._run(f"단일축 ({'EOL, ' if eol else ''}{basis})", work,
+                      lambda r: self._draw_sweep(a, xs, r[0], cond, tgt, z_t, basis, eol, r[1]))
+
+        def _draw_sweep(self, a: str, xs, res, cond, tgt, z_t, basis: str = "TT", eol=None, res0=None) -> None:
+            """eol 이 있으면 res = EOL (실선), res0 = T0 (흐린 점선). 가로축은 T0 값."""
             import numpy as np
             from core.studio_engine import axis_label, axis_title, axis_unit, chip_vmin, effective_vmin
             self.dirty["sweep"] = False
@@ -2082,44 +2341,62 @@ if _QT:
             fig.clear()
             ax = fig.subplots(1, 1)
             for n, r in res.items():
-                ax.plot(xs, effective_vmin(r, vb), color=self.colors[n], lw=2, label=self.engine.slots[n].title)
+                ax.plot(xs, effective_vmin(r, vb), color=self.colors[n], lw=2,
+                        label=self.engine.slots[n].title + ("  EOL" if eol else ""))
             chip, _ = chip_vmin(res, vb)
+            chip0 = chip_vmin(res0, vb)[0] if eol else None
+            for n, r in (res0 or {}).items():
+                ax.plot(xs, effective_vmin(r, vb), color=self.colors[n], lw=1.4, ls=(0, (2, 2)), alpha=0.65,
+                        label=f"{self.engine.slots[n].title}  T0")
             lines = []
             if len(res) > 1:
-                ax.plot(xs, chip, color=C["text"], lw=1.4, ls="--", label="Vmin")
+                ax.plot(xs, chip, color=C["text"], lw=1.4, ls="--", label="Vmin" + ("  EOL" if eol else ""))
             ax.axhspan(vb[0] - 0.05, vb[0], color="#ECEFF4", lw=0)
             ax.text(xs[0], vb[0], f" ≤ {vb[0]:g} V", va="top", fontsize=7, color=C["muted"])
             unit = axis_unit(a)
             if tgt is not None:
-                ax.axhline(tgt, color=C["bad"], lw=1.2, ls="--")
-                ax.text(xs[-1], tgt, f"target {tgt:.3f} V ", ha="right", va="bottom", fontsize=8, color=C["bad"])
-                ok = np.isfinite(chip) & (chip <= tgt)
+                nd = _decimals(xs[0], xs[-1])
+                u = f" {unit}" if unit == "mV" else ""
+
+                def spans(ok) -> str:
+                    segs = _segments(xs, ok)
+                    return (axis_label(a) + " " + ",  ".join(f"[{_fmt(s0, nd)}, {_fmt(s1, nd)}]" for s0, s1 in segs)
+                            + u) if segs else "없음"
+                # (이름, 목표, Vmin). EOL 분석이면 T0 / EOL 목표를 따로 보고 둘 다 만족하는 구간을 칠한다
+                goals = [("", tgt, chip)] if not eol else [("T0 ", tgt, chip0), ("EOL ", tgt + eol["gb"], chip)]
+                ok = np.ones(len(xs), bool)
+                parts = []
+                for g, (name, t, v) in enumerate(goals):
+                    first = eol and g == 0
+                    ax.axhline(t, color=C["bad"], lw=1.2, ls=(0, (2, 2)) if first else "--", alpha=0.65 if first else 1)
+                    ax.text(xs[-1], t, f"{name}target {t:.3f} V ", ha="right", va="top" if first else "bottom",
+                            fontsize=8, color=C["bad"])
+                    good = np.isfinite(v) & (v <= t)
+                    ok &= good
+                    parts.append(f"<b>{name}Vmin ≤ {t:.3f} V:</b>  {spans(good)}")
+                if eol:
+                    parts.append(f"<b>T0 · EOL 모두 만족:</b>  {spans(ok)}")
+                lines.append(" &nbsp;&nbsp;|&nbsp;&nbsp; ".join(parts))
                 if ok.any():
                     ax.fill_between(xs, vb[0] - 0.05, vb[1] + 0.05, where=ok, color=C["ok"], alpha=0.07, lw=0,
                                     step="mid")
-                segs = _segments(xs, ok)
-                nd = _decimals(xs[0], xs[-1])
-                u = f" {unit}" if unit == "mV" else ""
-                if segs:
-                    lines.append(f"<b>Vmin ≤ {tgt:.3f} V:</b>  {axis_label(a)} " +
-                                 ",  ".join(f"[{_fmt(s0, nd)}, {_fmt(s1, nd)}]" for s0, s1 in segs) + u)
-                else:
-                    lines.append(f"<b>Vmin ≤ {tgt:.3f} V:</b>  없음")
             cur = cond[a]
             ax.axvline(cur, color=C["muted"], lw=1, ls=":")
             ax.text(cur, vb[1] + 0.04, f" now {_fmt(cur, 3)}", fontsize=8, color=C["muted"], va="top")
-            ax.set_xlabel(axis_title(a))
+            ax.set_xlabel(axis_title(a) + ("   @ T0" if eol else ""))
             ax.set_ylabel("Vmin (V)")
             ax.set_ylim(vb[0] - 0.05, vb[1] + 0.05)
             ax.set_xlim(xs[0], xs[-1])
             bt = "TT" if basis == "TT" else "worst corner: read FSG / write SFG"
-            ax.set_title(f"Vmin vs {axis_label(a)}   [{bt}]   (others fixed, target z = {z_t:.2f})", loc="left")
+            ax.set_title(f"Vmin vs {axis_label(a)}   [{'EOL, ' if eol else ''}{bt}]   (others fixed, target z = {z_t:.2f})", loc="left")
             ax.legend(loc="upper left")
             self.sw_result.setText("<br>".join(lines))
             self.sw_result.setVisible(bool(lines))
             self.cv_sw.draw()
             self.last["sweep"] = (a, xs, res, chip)
             self.last["sweep_basis"] = basis
+            self.last["sweep_eol"] = (eol, res0)
+            self.last["sweep_cond"] = dict(cond)
 
         # ---- Contour ----
         def _build_map(self, lay, axes: List[str]) -> None:
@@ -2166,21 +2443,21 @@ if _QT:
                 row2.addWidget(hi_e)
                 row2.addSpacing(12)
                 self.mp_rng[key] = (cb, lo_e, hi_e)
-            row2.addWidget(_lab("표시"))
             row2.addWidget(self._map_kind_toggle())
             row2.addSpacing(12)
-            self.mp_abs = QW.QCheckBox("Vt 절대값으로 표시")
+            self.mp_abs = QW.QCheckBox("Vt 절대값")
             self.mp_abs.setToolTip("corners.json 의 TT Vtsat 을 더해 NFET / PFET Vt 축을 절대값(mV)으로 그립니다")
             self.mp_abs.setChecked(True)
             self.mp_abs.toggled.connect(lambda *_: self._redraw_map())
             row2.addWidget(self.mp_abs)
             row2.addSpacing(12)
-            self.mp_box = QW.QCheckBox("Global corner box 표시")
+            self.mp_box = QW.QCheckBox("Corner box")
             self.mp_box.setToolTip("corners.json 의 FFG / FSG / SSG / SFG 점을 box 로 그리고 각 점의 Vmin 을 씁니다")
             self.mp_box.setChecked(True)
             self.mp_box.toggled.connect(lambda *_: self._redraw_map())
             row2.addWidget(self.mp_box)
             row2.addSpacing(12)
+            self._eol_toggle(row2)
             self.mp_basis = self._basis_toggle(row2)
             row2.addStretch(1)
             for cb in (self.mp_x, self.mp_y):
@@ -2197,6 +2474,7 @@ if _QT:
             cl.addWidget(self.cv_map, 1)
             lay.addWidget(card, 1)
 
+        EOL_T0_LINE = "#7B2CBF"     # EOL Contour 에 겹치는 T0 목표선
         MAP_WIDE = {"cn": (-100.0, 100.0), "pu": (-100.0, 100.0)}   # Vt shift 축은 외삽이어도 ±100 mV 까지
 
         MAP_FAIL = "#EE9A94"              # Pass/Fail map 의 fail (pass 는 흰색)
@@ -2289,6 +2567,7 @@ if _QT:
 
         def run_map(self) -> None:
             import numpy as np
+            from core.studio_engine import age_condition
             xa, ya = self.mp_x.currentText(), self.mp_y.currentText()
             if xa == ya:
                 self.set_status("X 와 Y 를 다른 축으로 고르세요", "bad")
@@ -2313,7 +2592,9 @@ if _QT:
             if self._vt_plane(xa, ya):
                 bm, basis = None, "TT"
             sets = dict(self.corner_sets)
-            rows = n * n * len(self.engine.slots)
+            eol = self._eol()
+            aging = eol["aging"] if eol else None
+            rows = n * n * len(self.engine.slots) * (2 if eol else 1)
 
             def work(p):
                 # Vtsat 평면의 map 은 기준(TT / Worst)과 상관없이 '그 (x, y) 점 자체' 의 Vmin. corner box 점의 값(= 그 corner 의
@@ -2322,20 +2603,25 @@ if _QT:
                 #  두 번 적용되어 색이 숫자보다 훨씬 나빴다.)
                 # 그 밖의 평면에서 Worst 기준이면 각 점을 TT 로 보고 worst corner 로 옮긴 Vmin (단일축, Assist 와 같은 정의).
                 both = self.engine.has_correction() and self.engine.corr_mode != "off"
-                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, (lambda f: p(f / 2)) if both else p,
-                                        by_mode=bm, improve_pct=imp)
+                # EOL 분석이면 색 = EOL Vmin (x, y 는 T0 값), T0 평면은 목표선 비교용
+                steps = 1 + both + (eol is not None)
+                part = lambda i: (lambda f: p((i + f) / steps))
+                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, part(0), by_mode=bm, improve_pct=imp, aging=aging)
                 # 보정을 쓰는 중이면 보정 전 평면도 계산해 목표선을 점선으로 겹친다 (보정 영향 비교)
-                raw = self.engine.plane_uncorrected(cond, xa, xs, ya, ys, z_t, lambda f: p(0.5 + f / 2),
-                                                    by_mode=bm, improve_pct=imp) \
-                    if both else None
-                cr = self.engine.corner_vmin(cond, sets, imp, z_t) if sets else None
-                return res, cr, raw
-            self._run(f"Contour ({basis}, {rows:,} 조건)", work,
-                      lambda r: self._store_map(xa, xs, ya, ys, r[0], cond, z_t, basis, r[1], sets, imp, r[2]))
+                raw = self.engine.plane_uncorrected(cond, xa, xs, ya, ys, z_t, part(1), by_mode=bm, improve_pct=imp,
+                                                    aging=aging) if both else None
+                res0 = self.engine.plane(cond, xa, xs, ya, ys, z_t, part(steps - 1), by_mode=bm,
+                                         improve_pct=imp) if eol else None
+                cr = self.engine.corner_vmin(age_condition(cond, aging), sets, imp, z_t) if sets else None
+                return res, cr, raw, res0
+            self._run(f"Contour ({'EOL, ' if eol else ''}{basis}, {rows:,} 조건)", work,
+                      lambda r: self._store_map(xa, xs, ya, ys, r[0], cond, z_t, basis, r[1], sets, imp, r[2],
+                                                eol, r[3]))
 
         def _store_map(self, xa, xs, ya, ys, res, cond, z_t, basis="TT", cr=None, sets=None, imp=0.0,
-                       raw=None) -> None:
+                       raw=None, eol=None, res0=None) -> None:
             self.dirty["map"] = False
+            self.last["map_eol"] = (eol, res0)
             self.last["map"] = (xa, xs, ya, ys, res, cond, z_t)
             self.last["map_raw"] = raw            # 보정 전 평면 (보정을 안 쓰면 None)
             self.last["map_corner"] = (basis, cr, sets or {}, imp)
@@ -2361,18 +2647,25 @@ if _QT:
                 self.set_status("목표 Vmin 을 숫자로 입력하세요", "bad")
                 return
             key = self.mp_view_keys[max(0, self.mp_view.currentIndex())]
+            eol, res0 = self.last.get("map_eol", (None, None))
+            tgt0 = tgt
+            if eol and tgt is not None:
+                tgt = tgt + eol["gb"]              # EOL 목표 = T0 목표 + Guard band
+            tag = "EOL " if eol else ""
             shape = (len(ys), len(xs))
             # 그림은 Vop 범위 밖도 z 를 직선 연장해 추정한 값으로 끊김 없이 (fail / ≤ 하한 도 색으로)
             ext = {n: extended_vmin(r, vb) for n, r in res.items()}
-            if key == "__chip__":
-                E = np.vstack(list(ext.values()))
-                V = np.where(np.isnan(E).any(axis=0), np.nan, np.max(np.where(np.isnan(E), -np.inf, E), axis=0))
-                title = "Vmin (Read / Write max)"
-            else:
-                if key not in res:
-                    return
-                V = ext[key]
-                title = f"{self.engine.slots[key].title} Vmin"
+            if key != "__chip__" and key not in res:
+                return
+
+            def pick(e):
+                """[보기] 에서 고른 값: Vmin (모드 중 높은 값, 하나라도 추정 못 하면 NaN) 또는 모드 하나."""
+                if key != "__chip__":
+                    return e.get(key)
+                E = np.vstack(list(e.values()))
+                return np.where(np.isnan(E).any(axis=0), np.nan, np.max(np.where(np.isnan(E), -np.inf, E), axis=0))
+            V = pick(ext)
+            title = tag + ("Vmin (Read / Write max)" if key == "__chip__" else f"{self.engine.slots[key].title} Vmin")
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
             if pf:
@@ -2401,12 +2694,12 @@ if _QT:
             XXg, YYg = np.meshgrid(xs, ys)
             exm = (XXg < txl_ - 1e-9) | (XXg > txh_ + 1e-9) | (YYg < tyl_ - 1e-9) | (YYg > tyh_ + 1e-9)
 
-            def field(v):
+            def field(v, t=tgt):
                 v = np.asarray(v, float).reshape(shape)
                 if not pf:
                     return _display_field(xs, ys, v, vb, extrap=exm)
                 # Pass/Fail: 추정 못 한 점은 fail, 목표가 Vop 범위 밖이어도 누른 값과 비교되지 않게 범위를 넓힌다
-                b = (min(vb[0], tgt), max(vb[1], tgt))
+                b = (min(vb[0], t), max(vb[1], t))
                 return _display_field(xs, ys, np.where(np.isnan(v), b[1] + 1.0, v), b, extrap=exm)
             fx, fy, D = field(V)
             XX, YY = np.meshgrid(fx + ox, fy + oy)
@@ -2428,7 +2721,7 @@ if _QT:
                 if np.isfinite(D).any() and np.nanmin(D) <= tgt <= np.nanmax(D):
                     cs = ax.contour(XX, YY, D, levels=[tgt], colors=C["text"], linewidths=2.2)
                     ax.clabel(cs, fmt=lambda v: f"{v:.3f} V", fontsize=8)
-                handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"target {tgt:.3f} V"))
+                handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"{tag}target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
                         Di = field(ext[n])[2]
@@ -2436,22 +2729,22 @@ if _QT:
                             ax.contour(XX, YY, Di, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
                         handles.append(Line2D([], [], color=self.colors[n], lw=1.4, ls="--",
-                                              label=f"{self.engine.slots[n].title} limit"))
+                                              label=f"{tag}{self.engine.slots[n].title} limit"))
+
+                def overlay(rr, t: float, color: str, lw: float, ls, label: str) -> None:
+                    """다른 조건 평면의 목표선을 겹친다."""
+                    Vx = pick({n: extended_vmin(r, vb) for n, r in rr.items()})
+                    if Vx is None:
+                        return
+                    Dx = field(Vx, t)[2]
+                    if np.nanmin(Dx) <= t <= np.nanmax(Dx):
+                        ax.contour(XX, YY, Dx, levels=[t], colors=color, linewidths=lw, linestyles=ls)
+                    handles.append(Line2D([], [], color=color, lw=lw, ls=ls, label=label))
+                if res0:
+                    overlay(res0, tgt0, self.EOL_T0_LINE, 2.2, "-", f"T0 target {tgt0:.3f} V")
                 raw = self.last.get("map_raw")
-                if raw:
-                    # 보정 전 (메인 모델 그대로) 목표선: 보정이 목표선을 얼마나 옮기는지 비교
-                    E0 = {n: extended_vmin(r, vb) for n, r in raw.items()}
-                    if key == "__chip__":
-                        S0 = np.vstack(list(E0.values()))
-                        V0 = np.where(np.isnan(S0).any(axis=0), np.nan,
-                                      np.max(np.where(np.isnan(S0), -np.inf, S0), axis=0))
-                    else:
-                        V0 = E0.get(key)
-                    if V0 is not None:
-                        D0 = field(V0)[2]
-                        if np.nanmin(D0) <= tgt <= np.nanmax(D0):
-                            ax.contour(XX, YY, D0, levels=[tgt], colors=C["text"], linewidths=1.3, linestyles=":")
-                        handles.append(Line2D([], [], color=C["text"], lw=1.3, ls=":", label="target (보정 전)"))
+                if raw:     # 보정 전 (메인 모델 그대로) 목표선: 보정이 목표선을 얼마나 옮기는지 비교
+                    overlay(raw, tgt, C["text"], 1.3, ":", f"{tag}target (보정 전)")
                 frac = (np.isfinite(V) & (V <= tgt)).mean()
                 # 목표선 근처 실제 기울기 (계산값 그대로, 그림 보정 전): |∇Vmin| mV / mV. 크면 경계가 정말 가파른 것
                 gy_, gx_ = np.gradient(V * 1e3, ys, xs)
@@ -2488,8 +2781,8 @@ if _QT:
                     return axis_title(a)
                 return (f"PFET |Vtsat|  (mV)   [TT{rt} {o:.1f} + {a}]" if a == "pu"
                         else f"NFET Vtsat = (PG+PD)/2  (mV)   [TT{rt} {o:.1f} + {a}]")
-            ax.set_xlabel(lab(xa, ox))
-            ax.set_ylabel(lab(ya, oy))
+            ax.set_xlabel(lab(xa, ox) + ("   @ T0" if eol else ""))
+            ax.set_ylabel(lab(ya, oy) + ("   @ T0" if eol else ""))
             ax.set_title(title, loc="left")
             ax.set_xlim(xs[0] + ox, xs[-1] + ox)
             ax.set_ylim(ys[0] + oy, ys[-1] + oy)
@@ -3386,6 +3679,12 @@ if _QT:
             frames = [pd.DataFrame({"model": n, "vop": r["vop"], "mu_mV": r["mu"], "mu_sd_mV": r["mu_sd"],
                                     "sigma_mV": r["sigma"], "sigma_sd_mV": r["sigma_sd"], "z": r["z"]})
                       for n, r in self.last["curves"].items()]
+            if self.last.get("curves_t0"):
+                for f in frames:
+                    f.insert(1, "time", "EOL")
+                frames += [pd.DataFrame({"model": n, "time": "T0", "vop": r["vop"], "mu_mV": r["mu"],
+                                         "mu_sd_mV": r["mu_sd"], "sigma_mV": r["sigma"], "sigma_sd_mV": r["sigma_sd"],
+                                         "z": r["z"]}) for n, r in self.last["curves_t0"].items()]
             df = pd.concat(frames)
             for a, v in self.cond().items():
                 df[a] = v
@@ -3510,40 +3809,73 @@ if _QT:
             d = self.last["pred"]
             vlo, vhi = self.engine.vop_bounds()
             from core.studio_engine import _extend_vmin
-            rows = []
-            xv = {}
-            for n, r in d["res"].items():
-                # 계산값은 그대로, 비어 있는 경우만 Contour 와 같은 방식의 외삽 추정값으로 채운다
-                if r["censored"]:
-                    x = vlo
-                elif np.isfinite(r["vmin"]):
-                    x = float(r["vmin"])
-                else:   # 비어 있는(Vop 상한까지 미달) 경우만 외삽 추정값
-                    x = float(_extend_vmin(np.asarray(r["z"], float)[None], d["z"], np.asarray(r["vop"], float),
-                                           np.array([np.nan]), np.array([False]))[0])
-                xv[n] = x
-                lo_ok, hi_ok = np.isfinite(r["vmin_lo"]), np.isfinite(r["vmin_hi"])
-                in_rng = np.isfinite(r["vmin"]) and not r["censored"]
-                rows.append({"모드": self.engine.slots[n].title, "기준점": d["pts"][n][0],
-                             "Vmin (V)": self._vval(x),
-                             "−1σ (V)": self._vval(r["vmin_lo"]) if (in_rng and lo_ok) else "",
-                             "+1σ (V)": self._vval(r["vmin_hi"]) if (in_rng and hi_ok) else "",
-                             "비고": "; ".join(t for t in (self._vflag(x), ", ".join(
-                                 "축 외삽 " + a for a in self.engine.out_of_range(self.engine.slots[n], d["pts"][n][1])))
-                                 if t)})
-            if len(rows) > 1:
-                v = float(self._chip_ext({n: [x] for n, x in xv.items()})[0])
-                rows.append({"모드": "Vmin (Read / Write max)", "기준점": "", "Vmin (V)": self._vval(v),
-                             "비고": self._vflag(v)})
-            tables = [("조건", self._cond_table(d["cond"], extra={"기준": d["basis"], "목표 z": round(d["z"], 4),
+
+            def vmin_rows(res, pts) -> List[Dict[str, Any]]:
+                rows = []
+                xv = {}
+                for n, r in res.items():
+                    # 계산값은 그대로, 비어 있는(Vop 상한까지 미달) 경우만 Contour 와 같은 방식의 외삽 추정값으로 채운다
+                    if r["censored"]:
+                        x = vlo
+                    elif np.isfinite(r["vmin"]):
+                        x = float(r["vmin"])
+                    else:
+                        x = float(_extend_vmin(np.asarray(r["z"], float)[None], d["z"], np.asarray(r["vop"], float),
+                                               np.array([np.nan]), np.array([False]))[0])
+                    xv[n] = x
+                    lo_ok, hi_ok = np.isfinite(r["vmin_lo"]), np.isfinite(r["vmin_hi"])
+                    in_rng = np.isfinite(r["vmin"]) and not r["censored"]
+                    rows.append({"모드": self.engine.slots[n].title, "기준점": pts[n][0],
+                                 "Vmin (V)": self._vval(x),
+                                 "−1σ (V)": self._vval(r["vmin_lo"]) if (in_rng and lo_ok) else "",
+                                 "+1σ (V)": self._vval(r["vmin_hi"]) if (in_rng and hi_ok) else "",
+                                 "비고": "; ".join(t for t in (self._vflag(x), ", ".join(
+                                     "축 외삽 " + a for a in self.engine.out_of_range(self.engine.slots[n], pts[n][1])))
+                                     if t)})
+                if len(rows) > 1:
+                    v = float(self._chip_ext({n: [x] for n, x in xv.items()})[0])
+                    rows.append({"모드": "Vmin (Read / Write max)", "기준점": "", "Vmin (V)": self._vval(v),
+                                 "비고": self._vflag(v)})
+                return rows
+            rows = vmin_rows(d["res"], d["pts"])
+            if d["eol"]:
+                rows = [{"시점": "T0", **r} for r in vmin_rows(d["res0"], d["pts0"])] + \
+                       [{"시점": "EOL", **r} for r in rows]
+            goal = {}
+            if d["eol"]:
+                try:
+                    t = float(self.pr_target.text())
+                    goal = {"T0 목표 Vmin (V)": t, "EOL 목표 Vmin (V)": round(t + d["eol"]["gb"], 6)}
+                except ValueError:
+                    pass
+            tables = [("조건", self._cond_table(d["cond"], extra={**self._eol_info(d["eol"]), **goal, "기준": d["basis"],
+                                                                  "목표 z": round(d["z"], 4),
                                                                   "Global 개선 (%)": d["improve"],
                                                                   "MC corner 보정": self.engine.corr_mode
                                                                   if self.engine.has_correction() else "없음"})),
                       ("Vmin", pd.DataFrame(rows))]
             if d.get("corner") is not None:
-                tables.append(("Global corner Vmin (V)", self._corner_frame(d["corner"])))
+                tables.append(("Global corner Vmin (V)" + (" EOL" if d["eol"] else ""), self._corner_frame(d["corner"])))
             self._write_tables(p, tables)
             self.set_status(f"저장: {p}", "ok")
+
+        def _add_t0(self, df, res0) -> None:
+            """EOL 결과 표에 비교용 T0 Vmin 열 (Vmin 열 자체는 EOL)."""
+            cols = {n: self._filled(r) for n, r in res0.items()}
+            for n, v in cols.items():
+                df["T0 " + self._vcol(n)] = [self._vval(x) for x in v]
+            if len(cols) > 1:
+                df["T0 Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
+
+        def _aged_out(self, cond: Dict[str, float], moved: Dict[str, Any], eol: Dict[str, Any]):
+            """점마다 EOL 열화를 더한 조건이 학습 범위 밖인가. moved = 움직인 축 → 점마다의 T0 값."""
+            import numpy as np
+            from core.studio_engine import age_conditions
+            ax = list(cond)
+            conds = np.tile([float(cond[a]) for a in ax], (len(next(iter(moved.values()))), 1))
+            for a, v in moved.items():
+                conds[:, ax.index(a)] = v
+            return self.engine.out_mask(age_conditions(conds, ax, eol["aging"]), ax)
 
         def save_sweep(self) -> None:
             """단일축: 조건, 축 값별 모드 Vmin + Vmin (max)."""
@@ -3553,6 +3885,7 @@ if _QT:
             p = self._save_csv("단일축 CSV", "vmin_sweep.csv")
             if not p:
                 return
+            import numpy as np
             import pandas as pd
             a, xs, res, chip = self.last["sweep"]
             from core.studio_engine import extended_vmin
@@ -3564,10 +3897,16 @@ if _QT:
             if len(res) > 1:
                 df["Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
             lo, hi = self.engine.axis_range(a)
-            df["비고"] = self._flags(cols, [(x < lo - 1e-9 or x > hi + 1e-9) for x in xs])
+            out = np.array([(x < lo - 1e-9 or x > hi + 1e-9) for x in xs])
+            eol, res0 = self.last.get("sweep_eol", (None, None))
+            if eol:
+                self._add_t0(df, res0)
+                out |= self._aged_out(self.last["sweep_cond"], {a: xs}, eol)
+            df["비고"] = self._flags(cols, out)
             basis = self.last.get("sweep_basis", "TT")
             self._write_tables(p, [("조건", self._cond_table(self.cond(), skip=(a,),
-                                                             extra={"기준": "TT" if basis == "TT" else "Worst corner",
+                                                             extra={**self._eol_info(eol),
+                                                                    "기준": "TT" if basis == "TT" else "Worst corner",
                                                                     "목표 z": round(self.z_target(), 4)})),
                                    ("Vmin", df)])
             self.set_status(f"저장: {p}", "ok")
@@ -3610,19 +3949,32 @@ if _QT:
                 tgt = float(self.mp_target.text())
             except ValueError:
                 tgt = float("nan")
+            eol, res0 = self.last.get("map_eol", (None, None))
+            tgt0 = tgt
+            goal: Dict[str, Any] = {"목표 Vmin (V)": tgt}
+            if eol:
+                tgt = tgt0 + eol["gb"]             # EOL 목표 = T0 목표 + Guard band
+                goal = {"T0 목표 Vmin (V)": tgt0, "EOL 목표 Vmin (V)": round(tgt, 6)}
             ext = {n: extended_vmin(r, vb) for n, r in res.items()}        # 화면 Pass/Fail 과 같은 값으로 판정
             for n, v in ext.items():
                 g[f"{self.engine.slots[n].title} pass"] = v <= tgt
             if len(res) > 1:
                 g["pass"] = self._chip_ext(ext) <= tgt
+            if eol:
+                self._add_t0(g, res0)
+                ext0 = {n: extended_vmin(r, vb) for n, r in res0.items()}
+                g["T0 pass"] = (self._chip_ext(ext0) if len(res) > 1 else next(iter(ext0.values()))) <= tgt0
             for n, r in (self.last.get("map_raw") or {}).items():         # 보정 전 (메인 모델 그대로)
                 g[f"{self.engine.slots[n].title} Vmin 보정 전 (V)"] = [self._vval(x) for x in self._filled(r)]
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
-            g["비고"] = self._flags(cols, (XX.ravel() < txl - 1e-9) | (XX.ravel() > txh + 1e-9) |
-                                  (YY.ravel() < tyl - 1e-9) | (YY.ravel() > tyh + 1e-9))
+            out = (XX.ravel() < txl - 1e-9) | (XX.ravel() > txh + 1e-9) | \
+                  (YY.ravel() < tyl - 1e-9) | (YY.ravel() > tyh + 1e-9)
+            if eol:
+                out |= self._aged_out(cond, {xa: XX.ravel(), ya: YY.ravel()}, eol)
+            g["비고"] = self._flags(cols, out)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
-            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={"목표 z": round(z_t, 4), "기준": basis,
-                                                                                 "목표 Vmin (V)": tgt}))]
+            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={**self._eol_info(eol), "목표 z": round(z_t, 4),
+                                                                              "기준": basis, **goal}))]
             n_c = 0
             if cr is not None:
                 # 모드마다 자기 corner 파일의 점 (화면 box 와 같은 점·같은 값)
@@ -3681,7 +4033,7 @@ if _QT:
                 return
             p, _ = QW.QFileDialog.getSaveFileName(self, "조건 저장", "condition.json", "JSON (*.json)")
             if p:
-                d = {"axes": self.cond(), "z_target": self.z_target(),
+                d = {"axes": self.cond(), "eol": dict(self.eol), "z_target": self.z_target(),
                      "yield_target": {"array_mb": self.e_mb.text(), "yield_pct": self.e_yield.text(),
                                       "z_direct": self.cb_z.isChecked()},
                      "models": [str(s.path) for s in self.engine.slots.values()]}
@@ -3705,6 +4057,11 @@ if _QT:
             if both:                           # 예전에 둘 다 넣고 저장한 조건
                 self.values["cpl"] = 0.0
             self._sync_rows()
+            for k, v in (d.get("eol") or {}).items():
+                if k in self.eol:
+                    self.eol[k] = float(v)
+                    self.eol_edits[k].setText(_fmt(self.eol[k], 2))
+            self._eol_head()
             yt = d.get("yield_target")
             if isinstance(yt, dict):
                 self.e_mb.setText(str(yt.get("array_mb", self.e_mb.text())))
