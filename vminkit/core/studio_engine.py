@@ -44,6 +44,17 @@ AXIS_INFO: Dict[str, Tuple[str, str]] = {
 }
 # assist 축: 화면에서 따로 묶는다
 ASSIST_AXES = ("wl_ratio", "nbl", "cpl")
+# write assist 는 하나만 쓴다: 한쪽이 0 이 아니면 다른 쪽은 0 이어야 한다
+WRITE_ASSIST = ("nbl", "cpl")
+
+
+def blocked_assist(cond: Dict[str, float]) -> str:
+    """지금 조건에서 쓸 수 없는 write assist 축 ('' = 없음). NBL 을 쓰면 'cpl', CPL 을 쓰면 'nbl'."""
+    a, b = WRITE_ASSIST
+    if a not in cond or b not in cond:
+        return ""
+    return b if abs(cond[a]) > 1e-12 else a if abs(cond[b]) > 1e-12 else ""
+
 
 # 모델에 없는 가상 축. NBL(negative bitline, write assist) 은 학습 데이터에 없고 계산으로 반영한다:
 #   write 의 z = (mu + Vop × NBL%) / sigma      (read 에는 영향 없음)
@@ -827,7 +838,7 @@ class Engine:
         rows = [base]
         keys: List[Tuple[str, int]] = []
         for a in ax:
-            if swing is not None and a not in swing:
+            if (swing is not None and a not in swing) or a == blocked_assist(cond):
                 continue
             lo, hi = swing[a] if swing is not None else self.axis_range(a)
             for side, v in ((0, lo), (1, hi)):
@@ -859,7 +870,7 @@ class Engine:
         names = list(self.slots)
         out: Dict[str, Dict[str, Any]] = {}
         for a in ax:
-            if not any(self.applies(s, a) for s in self.slots.values()):
+            if a == blocked_assist(cond) or not any(self.applies(s, a) for s in self.slots.values()):
                 continue
             lo, hi = self.axis_range(a)
             w = (hi - lo) * widen
