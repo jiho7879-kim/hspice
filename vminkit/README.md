@@ -281,6 +281,14 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
   기본은 `00c_corners/corners.json` (25 °C) 하나를 모든 mode 에 쓴다 (예전 T125/, Tm40/ 가 있어도 무시).
   노드 설정 `corners.per_temperature: true` 로 열면 (`--config` 또는 [설정 JSON 에서 찾기]) 모델 온도와 같은
   corners.json 을 고르고, 없으면 가장 가까운 온도. 설정 없이 모델만 열면 false 로 본다.
+- 시점 [T0 | EOL]: 현재 조건 Vmin, 단일축, Contour 탭에서 고른다 (세 탭이 같이 바뀜). 학습된 모델은 그대로 두고 조건만 옮긴다.
+  - 왼쪽 "EOL 열화": PU / PG / PD 별 Vt shift (mV, + = slow) 와 Local 증가 (%, T0 값 × (1 + %)), Guard band (mV).
+    기본값은 모두 0 이고 값은 사용자가 넣는다. 조건 저장 / 열기에 함께 저장된다.
+  - 각 탭의 목표 Vmin = T0 목표 (Guard band 포함). EOL 목표 = T0 목표 + Guard band.
+  - 현재 조건 Vmin: T0 / EOL Vmin, 차이, 목표별 마진과 PASS / FAIL. Vop 곡선은 실선 EOL, 점선 T0. corner 표는 EOL 값.
+  - 단일축: 실선 EOL, 점선 T0. 초록 구간 = T0 과 EOL 목표를 모두 만족. Contour: 색 = EOL Vmin, 검은 선 = EOL 목표, 보라 선 = T0 목표.
+    두 탭의 축 값은 T0 값이다 (그 공정으로 만든 셀이 열화한 뒤의 Vmin).
+  - 열화를 더한 조건이 학습 범위를 넘으면 CSV `비고` 에 `축 외삽` 으로 남는다. Assist 평가, 민감도, 일괄 예측은 T0 기준.
 - signoff corner 보정: `work_dir/00d_corner_mc/<mode>/correction.pkl` (00d_corner_mc.py) 이 있으면 모델을 열 때 읽어
   GP 예측 μ, σ 에 corner MC 잔차를 더한다 (TT 에서 0, corner 에서 1 인 매끈한 가중치, 불확도는 그대로).
   model.pkl 은 그대로라 보정 전/후를 언제든 바꿔 본다: 왼쪽 Global corner 아래 [MC corner 보정] = worst (기본,
