@@ -366,7 +366,7 @@ def fit(cfg: Dict[str, Any], mode: str, method: str, model_path: Optional[str]) 
 
     print(f"  [3/3] 저장 + 리포트 (전체 {time.time() - t0:.0f}s)")
     corr = cc.CornerCorrection(mode, axes, vc, models, width=mc["width"],
-                               info={"model": str(mp), "corners_json": str(cj), "dataset": str(dpath),
+                               info={"model": str(mp), "model_sha1": cc.file_sha1(mp), "corners_json": str(cj), "dataset": str(dpath),
                                      "created": time.strftime("%Y-%m-%d %H:%M:%S"), "z_target": z})
     out = mc["base"]
     corr.save(out / cc.FILE_NAME)

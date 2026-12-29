@@ -1,7 +1,9 @@
 """4단계(활용): Vmin Studio — 학습된 read / write 모델로 Vmin 을 보는 GUI (PySide6).
 
-    python vminkit/04_studio.py                                        # 화면에서 모델 열기
-    python vminkit/04_studio.py --config vminkit/configs/my_node.json  # 그 노드의 02_train 모델 전부
+    python vminkit/04_studio.py                                        # 추천 모델(공용) / 내 모델(현재 폴더) 목록에서 고르기
+    python vminkit/04_studio.py --work /path/to/my_work                # 다른 작업 폴더의 모델을 목록에
+    python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1               # 현재 폴더 work/ 의 그 모델 바로 열기
+    python vminkit/04_studio.py --config vminkit/configs/my_node.json  # 예전 JSON 설정의 02_train 모델
     python vminkit/04_studio.py --model work/my_node/02_train/read_all/model.pkl work/.../write_all/model.pkl
 
 화면
@@ -139,6 +141,10 @@ QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 9px 18px;
                 border: none; border-bottom: 2px solid transparent; margin-right: 2px; }}
 QTabBar::tab:selected {{ color: {c['accent']}; border-bottom: 2px solid {c['accent']}; }}
 QTabBar::tab:hover:!selected {{ color: {c['text']}; }}
+QTreeWidget {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; font-size: 10pt;
+    outline: 0; }}
+QTreeWidget::item {{ padding: 4px 2px; }}
+QTreeWidget::item:selected {{ background: {c['accent_soft']}; color: {c['text']}; }}
 QTableWidget {{ background: {c['surface']}; border: none; gridline-color: {c['border']}; font-size: 9pt;
                 alternate-background-color: #FAFBFD; selection-background-color: {c['accent_soft']};
                 selection-color: {c['text']}; }}
@@ -193,7 +199,8 @@ def _save_recent(d: Dict[str, Any]) -> None:
 
 def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="Vmin Studio (4단계 활용 GUI)")
-    ap.add_argument("--config", help="노드 설정 json. work_dir/02_train/*/model.pkl 을 찾아 연다")
+    ap.add_argument("--config", help="node/cell/PDK (예: 8nm/HD/LPP_v1.1) 또는 설정 json. 그 02_train 모델을 연다")
+    ap.add_argument("--work", help="내 모델을 찾을 작업 폴더 (기본: 현재 폴더)")
     ap.add_argument("--model", nargs="*", default=[], help="model.pkl 경로 (여러 개)")
     ap.add_argument("--vop-step", type=float, default=0.005, help="Vmin 계산용 Vop 격자 간격 V (기본 0.005)")
     ap.add_argument("--scale", type=float, default=None, help="화면 배율 (예: 1.25). 글자가 너무 작거나 클 때")
@@ -229,15 +236,16 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     from PySide6 import QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
-    win = StudioWindow(vop_step=a.vop_step, cache=not a.no_cache)
+    win = StudioWindow(vop_step=a.vop_step, cache=not a.no_cache, work=a.work)
     win.show()
     paths: List[Path] = []
     from core.studio_engine import discover_models
     if a.config:
-        paths += discover_models(a.config)
+        from core.library import preferred
+        paths += preferred(discover_models(a.config))      # mode 마다 하나 (_all 우선). 다 열면 같은 mode 가 겹친다
         win.set_node_config(a.config)
         if not paths:
-            print(f"[주의] {a.config} 의 work_dir 에서 model.pkl 을 못 찾았습니다.")
+            print(f"[주의] {a.config} 의 학습 모델을 현재 폴더({Path.cwd()})에서 못 찾았습니다. 화면에서 고르세요.")
     paths += [Path(p) for p in a.model]
     if paths:
         from PySide6 import QtCore
@@ -836,8 +844,9 @@ if _QT:
             return super().eventFilter(obj, ev)
 
     class StudioWindow(QW.QMainWindow):
-        def __init__(self, vop_step: float = 0.005, cache: bool = True) -> None:
+        def __init__(self, vop_step: float = 0.005, cache: bool = True, work: Optional[str] = None) -> None:
             super().__init__()
+            self.work = Path(work).expanduser().resolve() if work else Path.cwd()   # 내 모델을 찾을 작업 폴더
             self.cache = cache
             from core.studio_engine import Engine
             self.engine = Engine(vop_step=vop_step)
@@ -895,8 +904,9 @@ if _QT:
         def _menu(self) -> None:
             mb = self.menuBar()
             fm = mb.addMenu("파일")
-            fm.addAction("모델 열기 (model.pkl)…", self.open_models, QtGui.QKeySequence("Ctrl+O"))
-            fm.addAction("노드 설정에서 모델 찾기 (.json)…", self.open_config)
+            fm.addAction("모델 고르기…", self.open_library, QtGui.QKeySequence("Ctrl+O"))
+            fm.addAction("model.pkl 직접 추가…", self.open_models)
+            fm.addAction("설정 JSON 에서 모델 찾기…", self.open_config)
             fm.addSeparator()
             fm.addAction("조건 저장…", self.save_condition, QtGui.QKeySequence("Ctrl+S"))
             fm.addAction("조건 불러오기…", self.load_condition)
@@ -928,8 +938,7 @@ if _QT:
             h.addSpacing(6)
             h.addWidget(self.hdr_sub)
             h.addStretch(1)
-            h.addWidget(_btn("노드 설정에서 찾기", self.open_config, "hdrbtn"))
-            h.addWidget(_btn("모델 열기", self.open_models, "hdrbtn"))
+            h.addWidget(_btn("모델 고르기", self.open_library, "hdrbtn"))
             v.addWidget(hdr)
 
             self.chipbar = QW.QFrame()
@@ -1005,8 +1014,7 @@ if _QT:
             names = list(self.engine.slots)
             for n in names:
                 self.colors.setdefault(n, MODEL_COLORS[len(self.colors) % len(MODEL_COLORS)])
-            nodes = sorted({s.node for s in self.engine.slots.values() if s.node})
-            self.hdr_sub.setText(("  ·  ".join(nodes) + f"     모델 {len(names)}개") if names else "모델 없음")
+            self.hdr_sub.setText(self._source_text() if names else "모델 없음")
             self._chips()
             while self.stack.count():
                 w = self.stack.widget(0)
@@ -1023,6 +1031,16 @@ if _QT:
             self._tabs(axes)
             self.dirty = {k: True for k in self.dirty}
             self.refresh()
+
+        def _source_text(self) -> str:
+            """지금 열린 모델이 어디 것인지: '추천 모델 · 8nm / HD / LPP_v1.1'."""
+            from core.library import is_shared, title_of
+            out = []
+            for s in self.engine.slots.values():
+                x = f"{'추천 모델 (공용)' if is_shared(s.path) else '내 모델'}  ·  {title_of(s.path, s.node)}"
+                if x not in out:
+                    out.append(x)
+            return "     ".join(out) + ("     ⚠ 서로 다른 모델이 섞여 있음" if len(out) > 1 else "")
 
         def _chips(self) -> None:
             lay = self.chip_lay
@@ -1053,7 +1071,12 @@ if _QT:
                 chip.mousePressEvent = lambda e, nm=n: self.show_model_info(nm)
                 lay.addWidget(chip)
             lay.addStretch(1)
-            lay.addWidget(_lab("이름을 누르면 모델 정보", "subtle"))
+            from core.library import find_by_dir
+            dirs = list(dict.fromkeys(str(find_by_dir(s.path)) for s in self.engine.slots.values()))
+            pl = _lab("", "subtle")
+            pl.setText(pl.fontMetrics().elidedText("  ·  ".join(dirs), Qt.TextElideMode.ElideMiddle, 560))
+            pl.setToolTip("모델 폴더\n" + "\n".join(dirs))
+            lay.addWidget(pl)
 
         def _empty(self) -> None:
             inner = QW.QWidget()
@@ -1071,34 +1094,160 @@ if _QT:
             row = QW.QHBoxLayout()
             row.addStretch(1)
             card, cl = _card((36, 30, 36, 30), 8)
-            card.setMaximumWidth(640)
-            cl.addWidget(_lab("학습한 모델을 불러오세요", "h2"))
-            cl.addWidget(_lab("02_train.py 가 만든 work/<노드>/02_train/<mode>/model.pkl 을 엽니다.\n"
-                              "노드 설정(json)을 고르면 그 노드의 read / write 모델을 한 번에 찾습니다.", "muted"))
-            cl.addSpacing(12)
-            br = QW.QHBoxLayout()
-            br.addWidget(_btn("노드 설정에서 찾기", self.open_config, "accent"))
-            br.addWidget(_btn("model.pkl 직접 열기", self.open_models))
-            br.addStretch(1)
-            cl.addLayout(br)
-            rec = [p for p in _load_recent().get("models", []) if Path(p).exists()]
-            if rec:
-                cl.addSpacing(16)
-                cl.addWidget(_lab("최근에 연 모델", "section"))
-                for p in rec[:6]:
-                    cl.addWidget(_lab(p, "subtle"))
-                rb = QW.QHBoxLayout()
-                rb.addWidget(_btn("최근 모델 다시 열기", lambda: (
-                    setattr(self, "per_temp", bool(_load_recent().get("per_temperature", False))),
-                    self.load_models([Path(p) for p in rec]))))
-                rb.addStretch(1)
-                cl.addSpacing(6)
-                cl.addLayout(rb)
+            card.setMinimumWidth(760)
+            card.setMaximumWidth(860)
+            self._library_view(cl)
             row.addWidget(card)
             row.addStretch(1)
-            pl.addLayout(row)
+            pl.addLayout(row, 12)
             pl.addStretch(3)
             self.stack.addWidget(page)
+
+        # -- 모델 목록 (추천 모델 / 내 모델) ---------------------------------------------
+        def _library_view(self, l, done: Optional[Callable] = None) -> None:
+            """node → cell → PDK 트리. 첫 화면과 [모델 고르기] 창이 같이 쓴다."""
+            from core import library
+            l.addWidget(_lab("사용할 모델을 고르세요", "h2"))
+            l.addWidget(_lab("추천 모델 = 공용 폴더에 올려 둔 모델   ·   내 모델 = 내 작업 폴더에서 학습한 모델", "muted"))
+            tr = QW.QTreeWidget()
+            tr.setHeaderLabels(["node / cell / PDK", "모델", "학습일", ""])
+            tr.setMinimumHeight(330)
+            tr.setAlternatingRowColors(False)
+            hd = tr.header()
+            hd.setStretchLastSection(True)
+            tr.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            for i, w in enumerate((300, 180, 110)):
+                tr.setColumnWidth(i, w)
+            l.addWidget(tr, 1)
+
+            wr = QW.QHBoxLayout()
+            wr.addWidget(_lab("작업 폴더", "section"))
+            cb = QW.QComboBox()
+            cb.setSizeAdjustPolicy(QW.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(30)
+            wr.addWidget(cb, 1)
+            wr.addWidget(_btn("폴더 선택…", lambda: pick_folder(), "small"))
+            wr.addWidget(_btn("새로고침", lambda: fill(), "small"))
+            l.addLayout(wr)
+
+            br = QW.QHBoxLayout()
+            ob = _btn("열기", lambda: go(), "accent")
+            br.addWidget(ob)
+            br.addWidget(_btn("model.pkl 직접 추가", lambda: (done() if done else None, self.open_models()), "link"))
+            br.addWidget(_btn("설정 JSON 에서 찾기", lambda: (done() if done else None, self.open_config()), "link"))
+            br.addStretch(1)
+            l.addLayout(br)
+            role = Qt.ItemDataRole.UserRole
+
+            def group(label: str, entries, empty: str, first: List[Any]) -> None:
+                top = QW.QTreeWidgetItem([label])
+                f = top.font(0)
+                f.setBold(True)
+                top.setFont(0, f)
+                tr.addTopLevelItem(top)
+                top.setFirstColumnSpanned(True)
+                if not entries:
+                    it = QW.QTreeWidgetItem([empty])
+                    it.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    it.setForeground(0, QtGui.QColor(C["subtle"]))
+                    top.addChild(it)
+                    it.setFirstColumnSpanned(True)
+                par: Dict[tuple, Any] = {}
+                for e in entries:
+                    p, key = top, ()
+                    names = [x for x in (e.node, e.cell, e.pdk) if x]
+                    for nm in names[:-1]:
+                        key += (nm,)
+                        if key not in par:
+                            par[key] = QW.QTreeWidgetItem([nm])
+                            p.addChild(par[key])
+                        p = par[key]
+                    it = QW.QTreeWidgetItem([names[-1], ", ".join(e.modes()), e.created[:10], "최신" if e.latest else ""])
+                    it.setData(0, role, e)
+                    it.setToolTip(0, str(e.dir))
+                    it.setForeground(3, QtGui.QColor(C["ok"]))
+                    p.addChild(it)
+                    if e.latest or not e.pdk:
+                        first.append(it)
+                top.setExpanded(True)
+
+            def fill() -> None:
+                rec = [w for w in _load_recent().get("works", []) if Path(w).is_dir()]
+                cb.blockSignals(True)
+                cb.clear()
+                cb.addItems(list(dict.fromkeys([str(self.work)] + rec)))
+                cb.blockSignals(False)
+                tr.clear()
+                first: List[Any] = []
+                sh = library.shared_models()
+                group("추천 모델 (공용 폴더)", library.scan(sh), f"아직 올린 모델이 없습니다  ({sh})", first)
+                # 작업 폴더에서 실행했으면 그 안의 work/ 를, work/ 나 그 아래를 골랐으면 그 폴더를 본다
+                root = self.work / "work" if (self.work / "work").is_dir() else self.work
+                group("내 모델 (작업 폴더)", library.scan(root, exclude=sh),
+                      "이 폴더에 학습한 모델이 없습니다. 아래에서 작업 폴더를 선택하세요", first)
+                tr.expandAll()
+                if first:
+                    tr.setCurrentItem(first[0])
+                changed()
+
+            def cur():
+                it = tr.currentItem()
+                return it.data(0, role) if it is not None else None
+
+            def changed() -> None:
+                ob.setEnabled(cur() is not None and not self.busy)
+
+            def go() -> None:
+                e = cur()
+                if e is not None and not self.busy:
+                    if done:
+                        done()
+                    self.open_entry(e)
+
+            def set_work(d: str) -> None:
+                self.work = Path(d)
+                self._remember_work(self.work)
+                fill()
+
+            def pick_folder() -> None:
+                d = QW.QFileDialog.getExistingDirectory(self, "작업 폴더 선택 (work 폴더가 있는 곳)", str(self.work))
+                if d:
+                    set_work(d)
+            cb.activated.connect(lambda i: set_work(cb.itemText(i)))
+            tr.currentItemChanged.connect(lambda *_: changed())
+            tr.itemDoubleClicked.connect(lambda *_: go())
+            self.lib = {"tree": tr, "fill": fill, "go": go, "set_work": set_work, "open": ob}
+            fill()
+
+        @staticmethod
+        def _remember_work(d: Path) -> None:
+            rec = _load_recent()
+            rec["works"] = ([str(d)] + [w for w in rec.get("works", []) if w != str(d)])[:8]
+            _save_recent(rec)
+
+        def open_library(self) -> None:
+            if self.busy:
+                self.set_status("계산이 끝난 뒤 다시 누르세요", "warn")
+                return
+            if not self.engine.slots:          # 첫 화면이 이미 목록
+                self.lib["fill"]()
+                return
+            dlg = QW.QDialog(self)
+            dlg.setWindowTitle("모델 고르기")
+            dlg.resize(820, 580)
+            l = QW.QVBoxLayout(dlg)
+            l.setContentsMargins(24, 20, 24, 18)
+            self._library_view(l, done=dlg.accept)
+            dlg.show()
+
+        def open_entry(self, e) -> None:
+            """목록에서 고른 cell·PDK 로 바꾼다 (열려 있던 모델은 닫음: 섞이면 Vmin 이 두 cell 의 최댓값이 된다)."""
+            from core.library import is_shared, preferred
+            if not is_shared(e.dir / "02_train"):
+                self._remember_work(self.work)
+            cfg = e.dir / "config.json"
+            self.set_node_config(cfg if cfg.is_file() else None)
+            self.load_models(preferred(e.models), replace=True)
 
         # -- 왼쪽 패널 ------------------------------------------------------------------
         def _sidebar(self, axes: List[str]) -> None:
@@ -3098,7 +3247,8 @@ if _QT:
             if not found:
                 QW.QMessageBox.information(self, "Vmin Studio",
                                            "이 설정의 work_dir/02_train 에서 model.pkl 을 찾지 못했습니다.\n"
-                                           "02_train.py 를 먼저 실행했는지, 실행 위치(work_dir 기준)를 확인하세요.")
+                                           "작업 폴더가 다르면 [모델 고르기] 에서 작업 폴더를 선택하세요.\n"
+                                           f"(지금 찾은 위치: {Path.cwd()})")
                 return
             self.set_node_config(p)
             self.pick_models(found)
@@ -3152,7 +3302,8 @@ if _QT:
                 if sel:
                     self.load_models(sel)
 
-        def load_models(self, paths: List[Path], label: Optional[str] = None) -> None:
+        def load_models(self, paths: List[Path], label: Optional[str] = None, replace: bool = False) -> None:
+            """replace: 새 모델을 하나라도 열었으면 전에 열려 있던 모델과 corner 를 모두 닫고 바꾼다."""
             from core.studio_engine import load_model
 
             def work(prog):
@@ -3168,6 +3319,14 @@ if _QT:
 
             def done(r):
                 slots, errs = r
+                if replace and slots:
+                    for n in list(self.engine.slots):
+                        self.engine.remove(n)
+                    self.colors.clear()
+                    self.corner_sets = {}
+                    self.last.clear()
+                    self.yield_state = None
+                    self.values = {}
                 for s in slots:
                     if any(o.path == s.path for o in self.engine.slots.values()):
                         continue
@@ -3177,11 +3336,7 @@ if _QT:
                         k += 1
                     s.name = name
                     self.engine.add(s)
-                rec = _load_recent()
-                rec["models"] = [str(s.path) for s in self.engine.slots.values()]
-                rec["per_temperature"] = self.per_temp
-                _save_recent(rec)
-                if not self.rows:          # 처음 연 모델이면 수율 목표를 그 모델 meta 에서
+                if not self.rows or replace:          # 처음 연 모델이면 수율 목표를 그 모델 meta 에서
                     self.yield_state = None
                 from core.studio_engine import find_corners
                 new = [c for c in find_corners([s.path for s in self.engine.slots.values()], self.per_temp)

@@ -10,8 +10,10 @@
 ## 가장 쉬운 사용법: 통합 메뉴
 
 ```bash
-python vminkit/start.py                       # 설정 파일을 고르고, 번호로 단계를 고른다
-python vminkit/start.py --config vminkit/configs/my_node.json
+cd /내/작업/폴더                               # 결과는 항상 현재 폴더의 work/ 아래에 생긴다
+python /공용/vminkit/start.py                 # 대상을 고르고, 번호로 단계를 고른다
+python /공용/vminkit/start.py --config 8nm/HD/LPP_v1.1 8nm/HC/LPP_v1.1     # 바로 지정 (여러 cell 가능)
+python /공용/vminkit/start.py --config my_node.json                        # 예전 JSON 설정도 그대로
 ```
 
 덱 생성 → PrimeSim 시뮬레이션 → 결과 추출 → 학습 → 평가 → corner → 분석 도구 → GUI 를 모두 번호로 실행한다.
@@ -20,6 +22,45 @@ python vminkit/start.py --config vminkit/configs/my_node.json
 처음부터 끝까지 한번에: 메뉴 2번 **남은 단계 한번에 진행**. 덱 생성(학습·Vtsat·corner MC) → PrimeSim 제출 → 결과가 다 나올 때까지
 기다림 → 추출 → 학습 → 평가 → corner 보정 순서로, 결과 파일이 없는 단계만 실행한다. 시작 전에 할 일 목록을 보여 주고 묻는다.
 실패하거나 기다리기를 멈추면(Ctrl+C) 거기서 서고, 다시 누르면 남은 곳부터 이어 간다. 시뮬레이션은 결과가 없는 덱만 다시 낸다.
+
+## 노드 설정 (INI)
+
+거의 안 바뀌는 cell 설정과 자주 바뀌는 PDK 정보를 나눈다. `start.py` 의 "새 node / cell 만들기" 가 질문으로 만들어 준다.
+
+```
+nodes/                      공용 폴더(vminkit/nodes)와 내 작업 폴더(nodes) 두 곳에서 찾는다. 같은 이름이면 내 것이 우선
+  common.ini                template 경로, 측정 이름, 수율 목표, OFFSET 등 공용 기본값
+  8nm/cells/HD.ini          트랜지스터 모델 이름, 크기, fin 수, 온도, Vop, 공정 변동 범위
+  8nm/pdk/LPP_v1.1.ini      SPICE_LIB, corner. 파일 이름 = <PLATFORM>_<VERSION>
+work/8nm/HD/LPP_v1.1/       결과. config.json = 합쳐진 최종 적용값
+```
+
+- **PDK 업데이트**: 메뉴 "PDK 업데이트" 에서 기존 PDK 를 복사해 VERSION 과 SPICE_LIB 만 바꾸고, 돌릴 cell 을 고른다 (여러 개 가능).
+- 특정 cell 만 다르면 PDK 파일에 덮어쓸 값만 적는다.
+
+  ```ini
+  [ULL]                     # ULL cell 의 SPICE_LIB, CORNER ...
+  SPICE_LIB = /pdk/ull.lib
+  [ULL.PU]                  # ULL cell 의 PU 만
+  MODEL = pch_ull
+  [ULL.CONDITION]           # 다른 묶음도 [cell.묶음] 으로
+  READ_TEMP = 105
+  ```
+- 우선순위: 기본값 < common.ini(공용 < 내 폴더) < cell < PDK < PDK 의 `[cell]`.
+- template 의 다른 `#이름#` 은 `[VALUES] 이름 = 값` (한 mode 만이면 `[VALUES.READ]`, `[VALUES.WRITE]`, `[VALUES.VTSAT]`).
+  INI 항목에 없는 고급 설정은 `[ADVANCED]` 에 아래 JSON 의 경로로: `simulate.queue = "pss_short"`.
+- 덱을 다른 디스크에 두려면 `[DECK] DECK_DIR = /scratch/...`. template 상대경로는 그 INI 파일 폴더 기준이다.
+- 덱을 만들기 전에 빠진 값, 없는 파일, 잘못된 숫자를 한꺼번에 알려 준다.
+- 덱이나 결과가 이미 있는데 INI 값이 바뀌면 다른 항목을 보여 주고 멈춘다. 되돌리거나, 새 PDK 버전으로 따로 돌리거나,
+  start.py 에서 "바뀐 값으로 계속" 을 고른다 (예전 값은 `config_<시각>.json` 으로 남는다).
+- 모든 단계의 `--config` 에 `8nm/HD/LPP_v1.1` 을 그대로 쓸 수 있다. 예전 JSON 도 계속 되고, 메뉴 "JSON 설정을 INI 로 바꾸기" 로 옮길 수 있다.
+
+## 공용(추천) 모델
+
+`vminkit/models/<node>/<cell>/<PDK>/` 에 있는 모델은 모두의 GUI 에 "추천 모델" 로 나온다. 메뉴 "학습 결과를 공용 폴더에 올리기" 로
+복사하거나, `work/` 의 같은 폴더(config.json, 02_train, 00c_corners, 00d_corner_mc)를 손으로 옮겨도 된다. 덱은 필요 없다.
+버전마다 폴더가 따로라 예전 버전도 남고, 같은 platform 에서 가장 높은 버전에 "최신" 이 붙는다.
+`nodes/`, `models/` 는 git 이 무시한다. 코드 폴더가 아닌 곳에 두려면 환경변수 `VMINKIT_SHARED=/경로`.
 
 ## PrimeSim 배치 실행: 00s_simulate
 
@@ -70,7 +111,7 @@ python3.8 -m venv .venv && . .venv/bin/activate
 pip install -r vminkit/requirements-py38.txt
 ```
 
-노드마다 `configs/example_node.json` 을 복사해서 `sim_dirs`, 온도, 결과 파일 패턴을 맞춘다.
+노드 설정은 위의 "노드 설정 (INI)" 를 쓴다. JSON 으로 직접 쓰려면 `configs/example_node.json` 을 복사한다.
 
 ## 0단계: 시뮬레이션 덱 생성
 
@@ -194,8 +235,12 @@ python vminkit/03_evaluate.py --config vminkit/configs/my_node.json --mode read
 ```bash
 python vminkit/04_studio.py --config vminkit/configs/my_node.json        # 그 노드의 02_train 모델을 찾아 연다
 python vminkit/04_studio.py --model work/my_node/02_train/read_all/model.pkl work/my_node/02_train/write_all/model.pkl
-python vminkit/04_studio.py                                             # 화면에서 모델 열기
+python vminkit/04_studio.py                                             # 추천 모델 / 내 모델 목록에서 고르기
+python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재 폴더 work/ 의 그 모델 바로 열기
 ```
+
+- 첫 화면과 [모델 고르기] 에서 node → cell → PDK 로 고른다. "내 모델" 은 현재 폴더의 work/ 에서 찾고, 다른 작업 폴더는
+  "폴더 선택" 으로 바꾼다 (최근 폴더는 기억). 다른 모델을 고르면 열려 있던 모델은 닫힌다. 위쪽에 지금 모델의 이름과 폴더가 보인다.
 
 - PySide6 + matplotlib. Python 3.8 에서는 `pip install "PySide6<6.7"` (6.6.x 가 3.8 을 지원하는 마지막 버전,
   리눅스는 glibc 2.28 이상 = RHEL/CentOS 8 이상). 리눅스 서버에서는 X11 화면(MobaXterm, `ssh -X`, VNC)에서 실행한다.
@@ -227,7 +272,7 @@ python vminkit/04_studio.py                                             # 화면
 - 기준 [TT | Worst corner]: 현재 조건 Vmin, 단일축 탭 안에서 고른다 (두 탭이 같이 바뀜). Contour 는 기준 선택 없이 [Global corner box 표시] 만 켜고 끈다.
   Worst corner = 왼쪽 조건을 TT 로 보고 read 는 FSG, write 는 SFG corner 점의 Vmin. corner 오프셋(cn, sk, pu)은
   기본은 `00c_corners/corners.json` (25 °C) 하나를 모든 mode 에 쓴다 (예전 T125/, Tm40/ 가 있어도 무시).
-  노드 설정 `corners.per_temperature: true` 로 열면 (`--config` 또는 [노드 설정에서 찾기]) 모델 온도와 같은
+  노드 설정 `corners.per_temperature: true` 로 열면 (`--config` 또는 [설정 JSON 에서 찾기]) 모델 온도와 같은
   corners.json 을 고르고, 없으면 가장 가까운 온도. 설정 없이 모델만 열면 false 로 본다.
 - signoff corner 보정: `work_dir/00d_corner_mc/<mode>/correction.pkl` (00d_corner_mc.py) 이 있으면 모델을 열 때 읽어
   GP 예측 μ, σ 에 corner MC 잔차를 더한다 (TT 에서 0, corner 에서 1 인 매끈한 가중치, 불확도는 그대로).

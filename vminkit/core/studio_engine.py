@@ -152,12 +152,19 @@ def find_corners(model_paths: Sequence[Path], per_temperature: bool = False) -> 
     return out
 
 
+def config_file(config: str | Path) -> Path:
+    """설정 json 경로 또는 "8nm/HD/LPP_v1.1" → json 경로."""
+    from .nodeconf import saved_config
+    p = Path(config).expanduser()
+    return p if p.is_file() else (saved_config(str(config)) or p)
+
+
 def corners_per_temperature(config: Optional[str | Path]) -> bool:
     """노드 설정의 corners.per_temperature (없거나 못 읽으면 False)."""
     if not config:
         return False
     try:
-        cfg = json.loads(Path(config).expanduser().read_text(encoding="utf-8"))
+        cfg = json.loads(config_file(config).read_text(encoding="utf-8"))
         return bool((cfg.get("corners") or {}).get("per_temperature", False))
     except Exception:  # noqa: BLE001
         return False
@@ -208,6 +215,9 @@ def z_from_yield(array_mb: float, yield_: float, bits_per_mb: float = 1e6) -> fl
 def discover_models(path: str | Path) -> List[Path]:
     """설정 json, work 폴더, 02_train 폴더, model.pkl 무엇을 줘도 model.pkl 목록을 돌려준다."""
     p = Path(path).expanduser()
+    if not p.exists():
+        from .nodeconf import saved_config
+        p = saved_config(str(path)) or p          # "8nm/HD/LPP_v1.1"
     if p.is_file() and p.suffix == ".pkl":
         return [p.resolve()]
     roots: List[Path] = []
@@ -216,9 +226,14 @@ def discover_models(path: str | Path) -> List[Path]:
         wd = Path(cfg.get("work_dir", f"work/{cfg.get('node', '')}")).expanduser()
         if wd.is_absolute():
             roots.append(wd)
-        else:  # 02_train 은 실행한 위치 기준. 흔한 실행 위치 몇 곳을 본다.
-            here = Path(__file__).resolve().parent.parent
-            roots += [Path.cwd() / wd, p.parent / wd, here / wd, here.parent / wd]
+        else:  # 02_train 은 실행한 위치 기준. 없으면 json 이 있는 폴더 (공용 코드 폴더 안의 json 은 빼고:
+            # 거기 남아 있는 같은 이름의 다른 사람 결과를 말없이 열지 않게)
+            kit = Path(__file__).resolve().parent.parent
+            roots.append(Path.cwd() / wd)
+            if kit not in p.resolve().parents:
+                roots.append(p.parent / wd)
+        if cfg.get("generated"):          # INI 로 만든 config.json: 결과는 항상 같은 폴더
+            roots = [p.resolve().parent]
     elif p.is_dir():
         roots.append(p)
     found: List[Path] = []
@@ -478,7 +493,7 @@ def load_model(path: str | Path, cache: bool = True, log: Optional[Callable[[str
     # model.pkl 은 그대로이고 보정은 별도 파일이라, GUI 에서 보정 전 / 후를 언제든 바꿔 볼 수 있다.
     say = log or (lambda m: None)
     try:
-        from .corner_correction import FILE_NAME, find_correction, load_correction
+        from .corner_correction import FILE_NAME, find_correction, fitted_on, load_correction
         cp = find_correction(path, slot.mode)
         if cp is None:
             wd = path.resolve().parent.parent.parent
@@ -488,15 +503,10 @@ def load_model(path: str | Path, cache: bool = True, log: Optional[Callable[[str
             slot.corr, slot.corr_path = load_correction(cp), cp
             names = ", ".join(getattr(k, "name", "?") for k in getattr(slot.corr, "corners", []))
             slot.corr_note = f"{names} 보정 ({cp.parent.name}/{cp.name})"
-            fitted = str((getattr(slot.corr, "info", {}) or {}).get("model", ""))
-            if fitted:
-                try:
-                    same = Path(fitted).resolve() == path.resolve()
-                except OSError:
-                    same = False
-                if not same:
-                    slot.corr_note += (f" · ⚠ 다른 모델로 만든 보정 ({Path(fitted).parent.name}/model.pkl). "
-                                       f"이 모델로 fit 을 다시 하세요: 00d_corner_mc.py fit --model {path}")
+            info = getattr(slot.corr, "info", {}) or {}
+            if not fitted_on(info, path):
+                slot.corr_note += (f" · ⚠ 다른 모델로 만든 보정 ({Path(str(info.get('model', '?'))).parent.name}/model.pkl). "
+                                   f"이 모델로 fit 을 다시 하세요: 00d_corner_mc.py fit --model {path}")
             say(f"corner 보정 불러옴: {cp}")
     except Exception as ex:  # noqa: BLE001
         slot.corr, slot.corr_path = None, None

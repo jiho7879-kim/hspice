@@ -181,7 +181,7 @@ def train_mode(cfg: Dict[str, Any], mode: str, a) -> None:
 
     ls_mu, ls_sg = surr.lengthscales("mu"), surr.lengthscales("sigma")
     meta = {
-        "node": cfg["node"], "mode": mode, "metric": m["metric"],
+        "node": cfg["node"], "target": cfg.get("target"), "mode": mode, "metric": m["metric"],
         "temperature_C": m.get("temperature_C"),
         "axes": cols, "vop_col": len(cols) - 1, "constant_axes": const,
         "units": {"x": "cn/sk/pu mV, 나머지 배율, wl_ratio = VWL/Vop, cpl % (VDDA = Vop x (1 - cpl/100)), vop V", "y": "V"},
