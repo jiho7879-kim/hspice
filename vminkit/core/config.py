@@ -39,6 +39,13 @@ def load_config(path: str | Path) -> Dict[str, Any]:
     cfg.setdefault("work_dir", f"work/{cfg['node']}")
     if cfg.get("generated"):      # 폴더째 옮겨도 되게: 작업 폴더는 항상 config.json 이 있는 곳
         cfg["work_dir"] = str(path.resolve().parent)
+    cfg = finish(cfg)
+    cfg["_path"] = str(path.resolve())
+    return cfg
+
+
+def finish(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """기본값 채우기와 검사 (JSON 과 INI 가 같이 쓴다)."""
     cfg.setdefault("yield_target", {"array_mb": 128, "yield": 0.99})
     deck = cfg.setdefault("deck", {})
     deck.setdefault("pattern", "*.in")
@@ -82,7 +89,6 @@ def load_config(path: str | Path) -> Dict[str, Any]:
         if name not in cfg["doe"]["seeds"]:
             raise ConfigError(f"doe.seeds 에 mode '{name}' 의 seed 가 없습니다")
 
-    cfg["_path"] = str(path.resolve())
     cfg["z_target"] = z_target(cfg["yield_target"])
     return cfg
 

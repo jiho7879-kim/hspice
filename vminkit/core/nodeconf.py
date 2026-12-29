@@ -26,7 +26,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from . import template as tpl_mod
 
@@ -57,39 +57,124 @@ class Target(NamedTuple):
 # 기본값과 새 파일 양식 (양식이 곧 기본값이라 둘이 어긋나지 않는다)
 # ---------------------------------------------------------------------------
 COMMON_TEXT = """# 공용 기본값. 모든 node / cell / PDK 에 적용되고, cell·PDK 파일에 같은 항목을 적으면 그 값이 이긴다.
-# '#' 뒤는 설명. 경로가 상대경로면 이 파일이 있는 폴더 기준.
+# '#' 뒤는 설명. 비워 둔 항목은 '없음' 또는 설명에 적힌 기본 동작.
 
+# ---------------------------------------------------------------- 꼭 채울 것
 [TEMPLATE]
-# 덱 template 파일. INCLUDE = include.param.tpl, VTSAT 은 corner 위치용 (없으면 비워 둔다)
-INCLUDE = TODO
-READ = TODO
-WRITE = TODO
-VTSAT =
+# 용도별 덱 template 파일 (상대경로면 이 파일이 있는 폴더 기준).
+# 특정 node / cell / PDK 만 다르면 그 INI 에 [TEMPLATE] 을 적고 다른 것만 덮어쓴다.
+INCLUDE = TODO    # include.param.tpl : 아래 모든 덱 앞에 붙는 공통 파라미터
+SNMR = TODO       # read 덱 (학습 덱 + read signoff corner MC 덱)
+BWRM = TODO       # write 덱 (학습 덱 + write signoff corner MC 덱)
+TR = TODO         # Vtsat 덱 (Global corner 위치). 안 쓰면 값을 비운다 → corner 단계를 뺀다
 
+# ---------------------------------------------------------------- 보통 그대로 두는 것
 [MEASURE]
-# 결과 파일에서 읽을 측정 이름과 결과 파일 이름 ({stem} = 덱 이름)
-READ = snmr_diagonal
-READ_FILE = {stem}.md0
-READ_METRIC = SNMR
-WRITE = bwrm_min
-WRITE_FILE = {stem}.mt0
-WRITE_METRIC = Vtrip
+# 결과에서 읽을 측정 이름, 결과 파일 이름 ({stem} = 덱 이름), 단위, 이 값(mV) 이하는 하한에 걸린 표본으로 셈
+SNMR = snmr_diagonal
+SNMR_FILE = {stem}.md0
+SNMR_METRIC = SNMR
+SNMR_UNIT = V
+SNMR_FLOOR_MV = 0
+BWRM = bwrm_min
+BWRM_FILE = {stem}.mt0
+BWRM_METRIC = Vtrip
+BWRM_UNIT = V
+BWRM_FLOOR_MV =
+# 결과가 a0 / a1 두 파일로 나뉘고 작은 쪽을 쓸 때만: 파일 이름과 측정 이름 (위 BWRM, BWRM_FILE 대신)
+BWRM_LEFT_FILE =
+BWRM_LEFT =
+BWRM_RIGHT_FILE =
+BWRM_RIGHT =
+# TR (Vtsat) 덱의 측정 이름
+TR_FILE = {stem}.md0
+TR_PU = vtsat1_pu
+TR_PG = vtsat1_pg
+TR_PD = vtsat1_pd
+TR_UNIT = V
 
 [TARGET]
-# 수율 목표
+# 수율 목표. Z 를 적으면 ARRAY_MB / YIELD 대신 그 값
 ARRAY_MB = 128
 YIELD = 0.99
+BITS_PER_MB = 1000000
+Z =
 
 [DECK]
 # Vop 당 덱 수 (줄이면 앞에서부터 N개)
 N_COND = 2000
-# 덱과 시뮬레이션 결과를 다른 디스크에 둘 때만 적는다 (비우면 work/<node>/<cell>/<PDK>/ 아래)
+# 덱과 결과를 다른 디스크에 둘 때 그 위치 (비우면 work/<node>/<cell>/<PDK>/ 아래)
 DECK_DIR =
+# 덱 폴더 / 결과 폴더를 하나씩 직접 정할 때. cell·PDK 마다 달라야 하므로 여기 말고 PDK 파일의 [cell.DECK] 에 적는다.
+# 결과 폴더(_RESULT_DIR, 여러 개는 쉼표)를 비우면 덱 폴더와 같다. _MC 는 signoff corner MC
+SNMR_DIR =
+SNMR_RESULT_DIR =
+BWRM_DIR =
+BWRM_RESULT_DIR =
+TR_DIR =
+TR_RESULT_DIR =
+SNMR_MC_DIR =
+SNMR_MC_RESULT_DIR =
+BWRM_MC_DIR =
+BWRM_MC_RESULT_DIR =
+# 덱 파일 이름과 덱 안의 Vt shift 단위 (V 또는 mV)
+SNMR_NAME = {metric}_{prefix}-{no}_{vop}V.in
+BWRM_NAME = {metric}_{prefix}-{no}_{vop}V.in
+PATTERN = *.in
+VTH_UNIT = V
 
 [CORNER]
-# Vtsat 을 뽑는 전압 V (비우면 가장 높은 Vop)
-VTSAT_VDD =
-VTSAT_TEMP = 25
+# Global corner 위치 (TR 덱)
+NAMES = TT, FFG, SSG, FSG, SFG
+VTSAT_VDD =                # Vtsat 을 뽑는 전압 V (비우면 가장 높은 Vop)
+VTSAT_TEMP = 25            # °C
+USE_INCLUDE = YES          # TR 덱 앞에 INCLUDE 를 붙일지
+PER_TEMPERATURE = NO       # YES 면 read / write 온도에서도 따로 뽑음
+# Signoff corner MC (SNMR / BWRM 덱)
+SNMR_MC_CORNERS = FSG, SFG
+BWRM_MC_CORNERS = FSG, SFG
+MC_POINTS = 10
+MC_SEED = 2031
+MC_WIDTH = 0.5
+
+[CORNER_NAME]
+# 각 corner 에서 #CORNER# 에 넣을 .lib section 이름 (PDK 마다 다르면 PDK 파일에 적는다)
+TT = tt
+FFG = ffg
+SSG = ssg
+FSG = fsg
+SFG = sfg
+
+[DOE]
+# 학습 조건 생성. 바꾸면 덱을 새로 돌려야 한다
+METHOD = rng
+DECK_PREFIX = TT
+START = 1
+N_DESIGN = 2000
+SNMR_SEED = 2027
+BWRM_SEED = 2028
+# NFET, PFET Vt 부호(+ 느림, - 빠름)별 조건 비율
+SNMR_QUADRANT = -+ 0.45, -- 0.2, ++ 0.15, +- 0.2
+BWRM_QUADRANT = -+ 0.1, -- 0.15, ++ 0.3, +- 0.45
+# assist 없는 기준 조건의 비율, 소수 자릿수, CPL 을 쓰는 덱
+WL_RATIO_ONE = 0.2
+WL_RATIO_DECIMALS = 3
+CPL_ZERO = 0.2
+CPL_DECIMALS = 2
+CPL_MODES = write
+
+[SIMULATE]
+# PrimeSim 제출. 비우면 프로그램 기본값 (VERSION 은 SPICE_LIB 파일에서 읽음)
+VERSION =
+COMMAND =
+QUEUE =
+USER =
+JOBS =
+STATUS_COMMAND =
+JOBID_REGEX =
+POLL_SEC =
+CLEANUP = YES              # 끝난 덱의 부산물 삭제
+CLEANUP_KEEP =             # 지우지 않을 파일 (예: *.lis, *.log)
 
 [VALUES]
 # template 의 #이름# 에 그대로 들어가는 값. =VOP 는 그 덱의 Vop
@@ -124,8 +209,8 @@ OFFSET_MOMSKEW_PU = 0
 OFFSET_MOMSKEW_PG = 0
 OFFSET_MOMSKEW_PD = 0
 
-[VALUES.VTSAT]
-# Vtsat 덱에서만 다른 값
+[VALUES.TR]
+# TR (Vtsat) 덱에서만 다른 값. SNMR / BWRM 덱만 다르면 [VALUES.SNMR], [VALUES.BWRM]
 ARE_YOU_MONTE = 0
 TR_DELTAL_PU_NM = 0
 TR_DELTAL_PG_NM = 0
@@ -190,6 +275,14 @@ GLOBAL = TODO
 LOCAL_RDF = TODO
 LOCAL_GEO = TODO
 
+# PDK 의 corner section 이름이 tt, ffg, ssg, fsg, sfg 가 아닐 때:
+# [CORNER_NAME]
+# FSG = fsg_mc
+
+# 이 PDK 만 template 이 다를 때 (INCLUDE, SNMR, BWRM, TR):
+# [TEMPLATE]
+# TR = /path/to/tr.in.tpl
+
 # 특정 cell 만 다를 때: [cell] 또는 [cell.트랜지스터] 로 그 값만 적는다. 예:
 # [ULL]
 # SPICE_LIB = /pdk/ull.lib
@@ -197,21 +290,75 @@ LOCAL_GEO = TODO
 # MODEL = pch_ull
 """
 
-# INI 이름 → doe.ranges 의 축 이름
+# INI 항목 ↔ 설정(JSON) 경로. 합치기, JSON 변환, 대조 시험이 모두 이 표 하나를 쓴다.
+# 종류: s 글자, n 숫자, b YES/NO, l 글자 목록, nl 숫자 목록, r '최소, 최대' (OFF = 없음), q 부호별 비율,
+#       p 입력 파일 경로, d 폴더, dl 폴더 목록
 RANGE_KEYS = {"NFET_VT": "cn", "PFET_VT": "pu", "PGPD_VT_SKEW": "sk", "LOCAL": "loc", "MOBILITY": "mom",
               "PGPD_LOCAL_SKEW": "l_sk", "PGPD_MOBILITY_SKEW": "m_sk"}
-KNOWN = {
-    "TEMPLATE": {"INCLUDE", "READ", "WRITE", "VTSAT"},
-    "MEASURE": {"READ", "READ_FILE", "READ_METRIC", "WRITE", "WRITE_FILE", "WRITE_METRIC"},
-    "TARGET": {"ARRAY_MB", "YIELD", "Z"},
-    "DECK": {"N_COND", "DECK_DIR"},
-    "CORNER": {"VTSAT_VDD", "VTSAT_TEMP"},
-    "CONDITION": {"READ_TEMP", "WRITE_TEMP", "VOP", "MODES"},
-    "VARIATION": set(RANGE_KEYS) | {"WL_RATIO", "CPL"},
-}
-# 아무 이름이나 받는 section (template 의 #이름#). ADVANCED 는 config 의 점 경로 = JSON 값
-FREE = {"PDK", "PU", "PG", "PD", "VALUES", "VALUES.READ", "VALUES.WRITE", "VALUES.VTSAT", "ADVANCED"}
+_M = (("SNMR", "read"), ("BWRM", "write"))
+TABLE: List[Tuple[str, str, str, str]] = [
+    ("TEMPLATE", "INCLUDE", "deck_template.include", "p"), ("TEMPLATE", "TR", "corners.template", "p"),
+    ("MEASURE", "TR_FILE", "corners.result.pattern", "s"), ("MEASURE", "TR_PU", "corners.result.pu", "s"),
+    ("MEASURE", "TR_PG", "corners.result.pg", "s"), ("MEASURE", "TR_PD", "corners.result.pd", "s"),
+    ("MEASURE", "TR_UNIT", "corners.result.unit", "s"),
+    ("TARGET", "ARRAY_MB", "yield_target.array_mb", "n"), ("TARGET", "YIELD", "yield_target.yield", "n"),
+    ("TARGET", "BITS_PER_MB", "yield_target.bits_per_mb", "n"), ("TARGET", "Z", "yield_target.z", "n"),
+    ("DECK", "N_COND", "doe.n_cond", "n"), ("DECK", "PATTERN", "deck.pattern", "s"),
+    ("DECK", "VTH_UNIT", "deck.vth_unit", "s"),
+    ("DECK", "TR_DIR", "corners.deck_out_dir", "d"), ("DECK", "TR_RESULT_DIR", "corners.sim_dirs", "dl"),
+    ("CONDITION", "VOP", "doe.vops", "nl"),
+    ("CORNER", "NAMES", "corners.names", "l"), ("CORNER", "VTSAT_VDD", "corners.vdd", "n"),
+    ("CORNER", "VTSAT_TEMP", "corners.temperature_C", "n"), ("CORNER", "USE_INCLUDE", "corners.use_include", "b"),
+    ("CORNER", "PER_TEMPERATURE", "corners.per_temperature", "b"),
+    ("CORNER", "MC_POINTS", "corner_mc.n_points", "n"), ("CORNER", "MC_SEED", "corner_mc.seed", "n"),
+    ("CORNER", "MC_WIDTH", "corner_mc.width", "n"),
+    ("DOE", "METHOD", "doe.method", "s"), ("DOE", "DECK_PREFIX", "doe.deck_prefix", "s"),
+    ("DOE", "START", "doe.start", "n"), ("DOE", "N_DESIGN", "doe.n_design", "n"),
+    ("DOE", "WL_RATIO_ONE", "doe.wl_ratio.one_fraction", "n"),
+    ("DOE", "WL_RATIO_DECIMALS", "doe.wl_ratio.decimals", "n"),
+    ("DOE", "CPL_ZERO", "doe.cpl.zero_fraction", "n"), ("DOE", "CPL_DECIMALS", "doe.cpl.decimals", "n"),
+    ("DOE", "CPL_MODES", "doe.cpl.modes", "l"),
+    ("VARIATION", "WL_RATIO", "doe.wl_ratio.range", "r"), ("VARIATION", "CPL", "doe.cpl.range", "r"),
+    ("SIMULATE", "VERSION", "simulate.version", "s"), ("SIMULATE", "COMMAND", "simulate.command", "s"),
+    ("SIMULATE", "QUEUE", "simulate.queue", "s"), ("SIMULATE", "USER", "simulate.user", "s"),
+    ("SIMULATE", "JOBS", "simulate.jobs", "n"), ("SIMULATE", "STATUS_COMMAND", "simulate.status_command", "s"),
+    ("SIMULATE", "JOBID_REGEX", "simulate.jobid_regex", "s"), ("SIMULATE", "POLL_SEC", "simulate.poll_sec", "n"),
+    ("SIMULATE", "CLEANUP", "simulate.cleanup.enabled", "b"),
+    ("SIMULATE", "CLEANUP_KEEP", "simulate.cleanup.keep", "l"),
+] + [("VARIATION", k, f"doe.ranges.{ax}", "r") for k, ax in RANGE_KEYS.items()] + [
+    row for T, m in _M for row in (
+        ("TEMPLATE", T, f"modes.{m}.template", "p"),
+        ("MEASURE", T, f"modes.{m}.result.measure", "s"), ("MEASURE", f"{T}_FILE", f"modes.{m}.result.pattern", "s"),
+        ("MEASURE", f"{T}_LEFT_FILE", f"modes.{m}.result.left_pattern", "s"),
+        ("MEASURE", f"{T}_LEFT", f"modes.{m}.result.left_measure", "s"),
+        ("MEASURE", f"{T}_RIGHT_FILE", f"modes.{m}.result.right_pattern", "s"),
+        ("MEASURE", f"{T}_RIGHT", f"modes.{m}.result.right_measure", "s"),
+        ("MEASURE", f"{T}_METRIC", f"modes.{m}.metric", "s"), ("MEASURE", f"{T}_UNIT", f"modes.{m}.value_unit", "s"),
+        ("MEASURE", f"{T}_FLOOR_MV", f"modes.{m}.snm_floor_mV", "n"),
+        ("CONDITION", f"{m.upper()}_TEMP", f"modes.{m}.temperature_C", "n"),
+        ("DECK", f"{T}_NAME", f"modes.{m}.deck_name", "s"),
+        ("DECK", f"{T}_DIR", f"modes.{m}.deck_out_dir", "d"), ("DECK", f"{T}_RESULT_DIR", f"modes.{m}.sim_dirs", "dl"),
+        ("DECK", f"{T}_MC_DIR", f"corner_mc.deck_out_dir.{m}", "d"),
+        ("DECK", f"{T}_MC_RESULT_DIR", f"corner_mc.sim_dirs.{m}", "dl"),
+        ("CORNER", f"{T}_MC_CORNERS", f"corner_mc.corners.{m}", "l"),
+        ("DOE", f"{T}_SEED", f"doe.seeds.{m}", "n"), ("DOE", f"{T}_QUADRANT", f"doe.quadrant_weights.{m}", "q"))]
+KNOWN: Dict[str, Set[str]] = {"CONDITION": {"MODES"}, "DECK": {"DECK_DIR"}}
+for _s, _k, _p, _t in TABLE:
+    KNOWN.setdefault(_s, set()).add(_k)
+# 아무 이름이나 받는 section (template 의 #이름#). ADVANCED 는 설정의 점 경로 = JSON 값
+FREE = {"PDK", "PU", "PG", "PD", "VALUES", "VALUES.SNMR", "VALUES.BWRM", "VALUES.TR", "CORNER_NAME", "ADVANCED"}
 SECTIONS = set(KNOWN) | FREE
+
+
+def _alias(sec: str, key: str) -> Tuple[str, str]:
+    """처음 버전의 이름(READ / WRITE / VTSAT)으로 적힌 INI 도 읽는다."""
+    if sec.startswith("VALUES."):
+        return {"VALUES.READ": "VALUES.SNMR", "VALUES.WRITE": "VALUES.BWRM", "VALUES.VTSAT": "VALUES.TR"}.get(sec, sec), key
+    if sec in ("TEMPLATE", "MEASURE"):
+        for o, n in (("READ", "SNMR"), ("WRITE", "BWRM"), ("VTSAT", "TR")):
+            if key == o or key.startswith(o + "_"):
+                return sec, n + key[len(o):]
+    return sec, key
 
 
 def _short(dev: str) -> Dict[str, Tuple[str, ...]]:
@@ -284,12 +431,12 @@ def _check_layer(flat: Flat, src: str, errs: List[str]) -> Flat:
     """section / 항목 이름 검사. 상대경로 template 은 이 파일 폴더 기준 절대경로로."""
     out: Flat = {}
     for (sec, k), v in flat.items():
-        S = sec.upper()
+        S = _alias(sec.upper(), "")[0]
         if S not in SECTIONS:
             errs.append(f"{src}: 모르는 [{sec}] (쓸 수 있는 이름: {', '.join(sorted(SECTIONS))})")
             continue
         if S in KNOWN:
-            k = k.upper()
+            k = _alias(S, k.upper())[1]
             if k not in KNOWN[S]:
                 errs.append(f"{src}: [{sec}] 에 모르는 항목 {k} (쓸 수 있는 항목: {', '.join(sorted(KNOWN[S]))})")
                 continue
@@ -380,7 +527,7 @@ def merge(t: Target, cwd: Optional[Path] = None) -> Tuple[Flat, List[str], List[
     base: Flat = {}
     over: Flat = {}
     for (sec, k), v in raw.items():
-        if sec.upper() in SECTIONS:
+        if _alias(sec.upper(), "")[0] in SECTIONS:
             base[(sec, k)] = v
             continue
         head, _, tail = sec.partition(".")
@@ -444,6 +591,11 @@ class _Get:
         return [float(x) for x in xs] if xs else None
 
 
+def _unq(v: str) -> str:
+    """"" 는 빈 글자 (그냥 비우면 '없음')."""
+    return "" if v == '""' else v
+
+
 def _values(flat: Flat, errs: List[str]) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for (sec, k), v in flat.items():
@@ -465,7 +617,7 @@ def _values(flat: Flat, errs: List[str]) -> Dict[str, Any]:
             for name in short.get(ku, (k,)):
                 out[name] = v
     # 정수는 숫자로 (다른 단계가 MC 횟수 등을 숫자로 읽는다). 소수는 적힌 그대로 덱에 들어가게 글자로 둔다
-    return {k: int(v) if re.match(r"^-?(0|[1-9]\d*)$", v) else v for k, v in out.items()}
+    return {k: int(v) if re.match(r"^-?(0|[1-9]\d*)$", v) else _unq(v) for k, v in out.items()}
 
 
 def _set_path(cfg: Dict[str, Any], dotted: str, val: Any) -> None:
@@ -478,65 +630,110 @@ def _set_path(cfg: Dict[str, Any], dotted: str, val: Any) -> None:
     d[ks[-1]] = val
 
 
+def _parse(kind: str, sec: str, k: str, v: str, g: _Get, cwd: Path) -> Any:
+    if kind == "n":
+        return g.num(sec, k)
+    if kind == "nl":
+        return [float(x) for x in g.nums(sec, k)]
+    if kind == "r":
+        return g.rng(sec, k)
+    if kind == "b":
+        if v.upper() not in ("YES", "NO"):
+            g.errs.append(f"[{sec}] {k} = {v} : YES 또는 NO 로 적습니다")
+        return v.upper() == "YES"
+    if kind == "l":
+        return [x.strip() for x in v.split(",") if x.strip()]
+    if kind in ("d", "dl"):
+        def one(x: str) -> str:
+            p = Path(os.path.expandvars(x.strip())).expanduser()
+            return str(p if p.is_absolute() else cwd / p)
+        return one(v) if kind == "d" else [one(x) for x in v.split(",") if x.strip()]
+    if kind == "q":
+        out = {}
+        for x in v.split(","):
+            m = re.match(r"^\s*([-+])\s*([-+])\s+(\S+)\s*$", x)
+            if not m or not NUM_RE.match(m.group(3)):
+                g.errs.append(f"[{sec}] {k} = {v} : '-+ 0.45, -- 0.2, ...' 형식이어야 합니다")
+                return None
+            out[f"{m.group(1)},{m.group(2)}"] = float(m.group(3))
+        return out
+    return v
+
+
 def build(t: Target, flat: Flat, wd: Path, errs: List[str], cwd: Optional[Path] = None) -> Dict[str, Any]:
     g = _Get(flat, errs)
+    here = Path(cwd) if cwd else Path.cwd()
     vals = _values(flat, errs)
     bad = tpl_mod.conflicting(vals)
     if bad:
         errs.append(f"{', '.join(bad)} 는 덱마다 자동으로 채우는 값이라 INI 에서 빼야 합니다")
-    ranges = {ax: r for k, ax in RANGE_KEYS.items() for r in [g.rng("VARIATION", k)] if r is not None}
-    for k, ax in RANGE_KEYS.items():
-        if ax not in ranges and g.s("VARIATION", k).upper() in ("", "OFF", "NONE"):
-            errs.append(f"[VARIATION] {k} 에 '최소, 최대' 를 적으세요 (변동을 안 줄 때는 같은 값 두 개)")
-    dd = g.s("DECK", "DECK_DIR")
-    droot = None
-    if dd:
-        p = Path(os.path.expandvars(dd)).expanduser()
-        droot = (p if p.is_absolute() else (Path(cwd) if cwd else Path.cwd()) / p) / t.node / t.cell / t.pdk
-    modes: Dict[str, Any] = {}
     use = [x.strip().lower() for x in (g.s("CONDITION", "MODES") or "read, write").split(",") if x.strip()]
     if not use or any(m not in ("read", "write") for m in use):
         errs.append("[CONDITION] MODES 는 read, write 중에서 적습니다")
         use = [m for m in use if m in ("read", "write")]
-    for m in use:
-        M = m.upper()
-        temp = g.num("CONDITION", f"{M}_TEMP")
-        d = str(droot / m) if droot else str(wd / "00_gen_decks" / m)
-        v = {k: x for (sec, k), x in flat.items() if sec == f"VALUES.{M}" and x}
-        v.setdefault("TEMP", temp)
-        modes[m] = {"metric": g.s("MEASURE", f"{M}_METRIC"), "temperature_C": temp,
-                    "template": g.s("TEMPLATE", M) or None, "values": v,
-                    "deck_name": "{metric}_{prefix}-{no}_{vop}V.in",
-                    "deck_out_dir": d, "sim_dirs": [d],
-                    "result": {"type": "single", "pattern": g.s("MEASURE", f"{M}_FILE"),
-                               "measure": g.s("MEASURE", M)},
-                    "value_unit": "V", "snm_floor_mV": 0.0 if m == "read" else None}
-    yt = ({"z": g.num("TARGET", "Z")} if g.s("TARGET", "Z")
-          else {"array_mb": g.num("TARGET", "ARRAY_MB"), "yield": g.num("TARGET", "YIELD")})
-    cdir = str(droot / "vtsat") if droot else str(wd / "00c_corners" / "decks")
-    corners: Dict[str, Any] = {
-        "template": g.s("TEMPLATE", "VTSAT") or None, "use_include": True,
-        "names": ["TT", "FFG", "SSG", "FSG", "SFG"],
-        "values": {k: x for (sec, k), x in flat.items() if sec == "VALUES.VTSAT" and x},
-        "deck_out_dir": cdir, "sim_dirs": [cdir],
-        "result": {"pattern": "{stem}.md0", "pu": "vtsat1_pu", "pg": "vtsat1_pg", "pd": "vtsat1_pd", "unit": "V"},
-        "temperature_C": g.num("CORNER", "VTSAT_TEMP", 25)}
-    if g.s("CORNER", "VTSAT_VDD"):
-        corners["vdd"] = g.num("CORNER", "VTSAT_VDD")
     cfg: Dict[str, Any] = {
         "node": f"{t.node} {t.cell} {t.pdk}",
         "target": {"node": t.node, "cell": t.cell, "pdk": t.pdk,
                    "platform": g.s("PDK", "PLATFORM"), "version": g.s("PDK", "VERSION")},
-        "work_dir": str(wd), "yield_target": yt, "deck": {"pattern": "*.in", "vth_unit": "V"},
-        "doe": {"n_cond": g.num("DECK", "N_COND"), "vops": [float(x) for x in g.nums("CONDITION", "VOP")],
-                "ranges": ranges, "wl_ratio": {"range": g.rng("VARIATION", "WL_RATIO")},
-                "cpl": {"range": g.rng("VARIATION", "CPL")}},
-        "deck_template": {"include": g.s("TEMPLATE", "INCLUDE") or None, "values": vals},
-        "modes": modes, "corners": corners,
-        "corner_mc": {"corners": ["FSG", "SFG"], "n_points": 10, "seed": 2031}}
-    if droot:
-        cfg["corner_mc"]["deck_out_dir"] = {m: str(droot / f"corner_mc_{m}") for m in use}
-        cfg["corner_mc"]["sim_dirs"] = {m: [str(droot / f"corner_mc_{m}")] for m in use}
+        "work_dir": str(wd), "yield_target": {}, "deck": {}, "doe": {"ranges": {}},
+        "deck_template": {"include": None, "values": vals},
+        "modes": {m: {"template": None, "result": {}} for m in use},
+        "corners": {"template": None, "result": {}}, "corner_mc": {}}
+    for sec, k, path, kind in TABLE:
+        ks = path.split(".")
+        if (ks[0] == "modes" and ks[1] not in use) or (ks[-1] in ("read", "write") and ks[-1] not in use):
+            continue
+        v = g.s(sec, k)
+        if path.startswith("doe.ranges.") and v.upper() in ("", "OFF", "NONE"):
+            errs.append(f"[VARIATION] {k} 에 '최소, 최대' 를 적으세요 (변동을 안 줄 때는 같은 값 두 개)")
+        elif kind == "r" or v:
+            _set_path(cfg, path, _parse(kind, sec, k, v, g, here))
+    for sec, k in (("DECK", "N_COND"), ("CONDITION", "VOP")):
+        if not g.s(sec, k):
+            errs.append(f"[{sec}] {k} 가 비어 있습니다")
+    yt = cfg["yield_target"]
+    if yt.get("z") is None and (yt.get("array_mb") is None or yt.get("yield") is None):
+        errs.append("[TARGET] ARRAY_MB 와 YIELD (또는 Z) 를 적으세요")
+
+    # 폴더: 직접 적은 것 > DECK_DIR 아래 > 결과 폴더 아래
+    dd = g.s("DECK", "DECK_DIR")
+    droot = Path(_parse("d", "DECK", "DECK_DIR", dd, g, here)) / t.node / t.cell / t.pdk if dd else None
+
+    def folders(d: Dict[str, Any], sub: str, default: Path) -> None:
+        d["deck_out_dir"] = d.get("deck_out_dir") or str(droot / sub if droot else default)
+        d["sim_dirs"] = d.get("sim_dirs") or [d["deck_out_dir"]]
+    for T, m in _M:
+        if m not in use:
+            continue
+        mm, res = cfg["modes"][m], cfg["modes"][m]["result"]
+        if res.get("left_pattern") or res.get("right_pattern"):
+            res["type"] = "min_left_right"
+            res.pop("pattern", None)
+            res.pop("measure", None)
+            for x in ("LEFT_FILE", "RIGHT_FILE"):
+                if not g.s("MEASURE", f"{T}_{x}"):
+                    errs.append(f"[MEASURE] {T}_{x} 도 적어야 합니다")
+        else:
+            res["type"] = "single"
+            if not res.get("pattern"):
+                errs.append(f"[MEASURE] {T}_FILE 이 비어 있습니다")
+        if not mm.get("metric"):
+            errs.append(f"[MEASURE] {T}_METRIC 이 비어 있습니다")
+        v = {k: _unq(x) for (sec, k), x in flat.items() if sec == f"VALUES.{T}" and x}
+        if "TEMP" not in v:
+            if mm.get("temperature_C") is None:
+                errs.append(f"[CONDITION] {m.upper()}_TEMP 가 비어 있습니다")
+            v["TEMP"] = mm.get("temperature_C")
+        mm["values"] = v
+        folders(mm, m, wd / "00_gen_decks" / m)
+        mc = {k: (cfg["corner_mc"].get(k) or {}).get(m) for k in ("deck_out_dir", "sim_dirs")}
+        folders(mc, f"corner_mc_{m}", wd / "00d_corner_mc" / m / "decks")
+        for k, x in mc.items():
+            cfg["corner_mc"].setdefault(k, {})[m] = x
+    cor = cfg["corners"]
+    folders(cor, "vtsat", wd / "00c_corners" / "decks")
+    cor["values"] = {k: _unq(x) for (sec, k), x in flat.items() if sec == "VALUES.TR" and x}
+    cor["corner_values"] = {k: x for (sec, k), x in flat.items() if sec == "CORNER_NAME" and x}
     for (sec, k), v in flat.items():
         if sec == "ADVANCED" and v:
             try:
@@ -555,13 +752,19 @@ def validate(cfg: Dict[str, Any], errs: List[str]) -> None:
     """덱을 만들기 전에 빠진 값과 없는 파일을 한꺼번에 찾는다."""
     vals = cfg["deck_template"]["values"]
     texts: Dict[str, str] = {}
-    files = [("[TEMPLATE] INCLUDE", cfg["deck_template"]["include"], "inc")]
-    files += [(f"[TEMPLATE] {m.upper()}", mm["template"], m) for m, mm in cfg["modes"].items()]
+    ini = {m: T for T, m in _M}
+    new = [m for m, mm in cfg["modes"].items() if mm.get("template") or not mm.get("template_dir")]
+    files = [("[TEMPLATE] INCLUDE", cfg["deck_template"]["include"], "inc")] if new else []
+    files += [(f"[TEMPLATE] {ini[m]}", cfg["modes"][m]["template"], m) for m in new]
+    for m, mm in cfg["modes"].items():
+        if m not in new and not Path(mm["template_dir"]).is_dir():
+            errs.append(f"[ADVANCED] modes.{m}.template_dir 폴더가 없습니다: {mm['template_dir']}")
     if cfg["corners"]["template"]:
-        files.append(("[TEMPLATE] VTSAT", cfg["corners"]["template"], "vtsat"))
+        files.append(("[TEMPLATE] TR", cfg["corners"]["template"], "vtsat"))
     for lab, p, key in files:
         if not p or str(p).upper() == "TODO":
-            errs.append(f"common.ini {lab} 가 비어 있습니다 (template 파일 경로)")
+            errs.append(f"common.ini {lab} 를 채우세요 (template 파일 경로"
+                        + (". corner 단계를 안 쓰면 값을 비우세요)" if key == "vtsat" else ")"))
         elif not Path(p).is_file():
             errs.append(f"{lab} 파일이 없습니다: {p}")
         else:
@@ -575,7 +778,7 @@ def validate(cfg: Dict[str, Any], errs: List[str]) -> None:
             v = mv.get(name, vals.get(name))
             if name not in auto and (v is None or str(v).strip().upper() == "TODO"):
                 need[name] = None
-    if "inc" not in texts:        # template 을 못 읽어도 기본 항목은 검사한다
+    if new and "inc" not in texts:        # template 을 못 읽어도 기본 항목은 검사한다
         for name in ["SPICE_LIB"] + [x for d in DEVS for k in ("MODEL", "W", "L", "NFIN") for x in _short(d)[k][:1]]:
             if str(vals.get(name, "TODO")).strip().upper() == "TODO":
                 need[name] = None
@@ -646,7 +849,16 @@ def prepare(t: Target, cwd: Optional[Path] = None, accept: bool = False) -> Path
         except ValueError:
             old = None
     if old is not None and not errs:
-        ch = diff(old.get("ini") or {}, ini)
+        oi = {}
+        for k, v in (old.get("ini") or {}).items():
+            sec, _, key = k.partition("|")
+            oi["|".join(_alias(sec, key))] = v
+        # 프로그램이 나중에 추가한 항목은 예전에도 그 기본값으로 돌았으므로 바뀐 것이 아니다
+        dflt = _check_layer(parse_text(COMMON_TEXT, "기본값"), "기본값", [])
+        for (sec, key), v in dflt.items():
+            if (sec, key) not in {("TEMPLATE", "TR")} and v and v != "TODO":
+                oi.setdefault(f"{sec}|{key}", v)
+        ch = [] if old.get("ini") == ini else diff(oi, ini)
         if not ch:
             return path
         if not accept and has_outputs(wd, old):
@@ -708,124 +920,239 @@ def make_text(base: str, values: Dict[Tuple[str, str], Any]) -> str:
 # ---------------------------------------------------------------------------
 # 기존 JSON 설정 → INI
 # ---------------------------------------------------------------------------
+def _show(kind: str, v: Any) -> str:
+    """설정 값 → INI 에 적는 글자. 없음은 빈칸 (범위는 OFF)."""
+    f = tpl_mod._fmt
+    if v is None:
+        return "OFF" if kind == "r" else ""
+    if kind == "b":
+        return "YES" if v else "NO"
+    if kind == "q":
+        return ", ".join(f"{k.replace(',', '').replace(' ', '')} {f(x)}" for k, x in v.items())
+    if kind == "d":
+        return str(Path(v).expanduser().absolute())
+    if kind == "dl":
+        return ", ".join(str(Path(x).expanduser().absolute()) for x in ([v] if isinstance(v, str) else v))
+    if kind == "p":
+        return str(Path(v).expanduser().absolute()) if v else ""
+    return ", ".join(f(x) for x in v) if isinstance(v, (list, tuple)) else f(v)
+
+
+def _strip(o: Any) -> Any:
+    if isinstance(o, dict):
+        return {k: _strip(v) for k, v in o.items() if not str(k).startswith("_")}
+    return o
+
+
+def _get_path(d: Any, path: str) -> Any:
+    for k in path.split("."):
+        if not isinstance(d, dict) or k not in d:
+            return None
+        d = d[k]
+    return d
+
+
+def effective(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """코드가 채우는 기본값까지 넣은 설정을 {점 경로: 값} 으로. JSON 과 INI 의 결과를 모든 키에서 비교할 때 쓴다."""
+    import importlib
+    ccfg, mcfg = importlib.import_module("00c_corners")._ccfg, importlib.import_module("00d_corner_mc")._mcfg
+    d = _strip({k: v for k, v in cfg.items() if k not in ("generated", "ini", "target", "node", "work_dir", "corners", "corner_mc")})
+    base = d.pop("deck_template", None) or {}
+    d["include"] = base.get("include")
+    sim = dict(d.get("simulate") or {})
+    cl = sim.get("cleanup")
+    sim["cleanup"] = {"enabled": bool(cl.get("enabled", True)) if isinstance(cl, dict) else cl is not False,
+                      "keep": list(cl.get("keep") or []) if isinstance(cl, dict) else []}
+    d["simulate"] = sim
+    d["yield_target"] = dict({"bits_per_mb": 1e6}, **(d.get("yield_target") or {}))
+    for m, mm in d["modes"].items():
+        mm["deck_out_dir"] = mm.get("deck_out_dir") or str(Path(cfg["work_dir"]) / "00_gen_decks" / m)
+        mm["deck_name"] = mm.get("deck_name") or "{metric}_{prefix}-{no}_{vop}V.in"
+        mm["values"] = {**(base.get("values") or {}), **(mm.get("values") or {})}
+        d.setdefault("corner_mc", {})[m] = mcfg(cfg, m)
+        names = {c: d["corner_mc"][m]["corner_values"].get(c, c.lower()) for c in d["corner_mc"][m]["corners"]}
+        d["corner_mc"][m]["corner_values"] = names
+        d["corner_mc"][m].pop("base")
+    if (cfg.get("corners") or {}).get("template"):
+        c = _strip(ccfg(cfg))
+        c["values"] = {**(base.get("values") or {}), **c["values"]}
+        c["corner_values"] = {n: c["corner_values"].get(n, n.lower()) for n in c["names"]}
+        c["per_temperature"] = bool(c.get("per_temperature", False))
+        d["corners"] = c
+    out: Dict[str, Any] = {}
+
+    def walk(o: Any, pre: str) -> None:
+        if isinstance(o, dict):
+            for k, v in o.items():
+                walk(v, f"{pre}.{k}" if pre else str(k))
+            if pre.startswith("doe.quadrant_weights."):       # 순서도 조건 생성에 영향을 준다
+                out[pre + " 순서"] = list(o)
+        else:
+            out[pre] = o
+    walk(d, "")
+    return out
+
+
+def compare(old: Dict[str, Any], new: Dict[str, Any]) -> Tuple[int, List[str]]:
+    """원래 JSON 설정과 INI 로 만든 설정을 모든 키에서 비교 → (비교한 값 개수, 다른 것들)."""
+    a, b = effective(old), effective(new)
+    wa, wb = str(Path(old["work_dir"]).absolute()), str(Path(new["work_dir"]).absolute())
+
+    def norm(v: Any, wd: str) -> Any:
+        if isinstance(v, (list, tuple)):
+            return [norm(x, wd) for x in v]
+        if v is None or isinstance(v, bool):
+            return v
+        s = str(v)
+        if NUM_RE.match(s):
+            return float(s)
+        if isinstance(v, Path) or "/" in s:
+            p = str(Path(s).expanduser().absolute()) if isinstance(v, Path) or Path(s).expanduser().exists() or \
+                s.startswith(wd) or not s.startswith("/") and " " not in s else s
+            return "<work_dir>" + p[len(wd):] if p == wd or p.startswith(wd + "/") else p
+        return s
+    bad = []
+    keys = sorted(set(a) | set(b))
+    for k in keys:
+        x, y = norm(a.get(k), wa), norm(b.get(k), wb)
+        if x != y and not (x in (None, []) and y in (None, [])):
+            bad.append(f"{k}: JSON {a.get(k)!r} → INI {b.get(k)!r}")
+    return len(keys), bad
+
+
+def compare_json(path: Path, t: Target, cwd: Optional[Path] = None) -> Tuple[int, List[str]]:
+    """만든 INI 를 실제로 합친 결과가 JSON 과 모든 키에서 같은지."""
+    from .config import finish, load_config
+    flat, _, errs = merge(t, cwd)
+    new = build(t, flat, work_dir(t, cwd), errs, cwd)
+    old = load_config(path)
+    n, bad = compare(old, finish(new))
+    return n, errs + bad
+
+
 def from_json(path: Path, cell: str, platform: str, version: str) -> Tuple[str, str, str, List[str]]:
     """→ (common.ini, cell ini, pdk ini 내용, 알릴 것들). JSON 과 같은 값이 나오도록 만든다."""
     from .config import load_config
-    raw = load_config(path)
-
-    def clean(o: Any) -> Any:
-        if isinstance(o, dict):
-            return {k: clean(v) for k, v in o.items() if not str(k).startswith("_")}
-        return o
-    cfg = clean(raw)
+    cfg = _strip(load_config(path))
+    given = _strip(json.loads(Path(path).read_text(encoding="utf-8")))
     odd = [m for m in cfg["modes"] if m not in ("read", "write")]
     if odd:
         raise NodeConfError(f"mode 이름이 read / write 가 아니라서 자동으로 바꿀 수 없습니다: {odd}")
     f = tpl_mod._fmt
+    modes = list(cfg["modes"])
+    notes: List[str] = []
     com: Dict[Tuple[str, str], Any] = {}
     cel: Dict[Tuple[str, str], Any] = {}
     pdk: Dict[Tuple[str, str], Any] = {("PDK", "PLATFORM"): platform, ("PDK", "VERSION"): version}
-    notes: List[str] = []
 
-    def absp(p: Any) -> str:
-        return str(Path(p).expanduser().resolve()) if p else ""
-    dt = cfg.get("deck_template") or {}
-    com[("TEMPLATE", "INCLUDE")] = absp(dt.get("include"))
-    for m, mm in cfg["modes"].items():
-        M = m.upper()
-        com[("TEMPLATE", M)] = absp(mm.get("template"))
-        com[("MEASURE", f"{M}_METRIC")] = mm["metric"]
-        if mm["result"]["type"] == "single":
-            com[("MEASURE", M)] = mm["result"].get("measure") or ""
-            com[("MEASURE", f"{M}_FILE")] = mm["result"]["pattern"]
-        t = mm.get("temperature_C")
-        if t is None:
-            t = (mm.get("values") or {}).get("TEMP")
-        if t is not None:
-            cel[("CONDITION", f"{M}_TEMP")] = f(t)
-        for k, v in (mm.get("values") or {}).items():
-            if not (k == "TEMP" and f(v) == f(t)):
-                com[(f"VALUES.{M}", k)] = f(v)
-    if len(cfg["modes"]) < 2:
-        cel[("CONDITION", "MODES")] = ", ".join(cfg["modes"])
-        for M in ("READ", "WRITE"):
-            if M.lower() not in cfg["modes"]:
-                com[("TEMPLATE", M)] = ""
-    yt = cfg["yield_target"]
-    if yt.get("z") is not None:
-        com[("TARGET", "Z")] = f(yt["z"])
-    else:
-        com[("TARGET", "ARRAY_MB")], com[("TARGET", "YIELD")] = f(yt["array_mb"]), f(yt["yield"])
-    com[("DECK", "N_COND")] = f(cfg["doe"]["n_cond"])
-    c = cfg.get("corners") or {}
-    com[("TEMPLATE", "VTSAT")] = absp(c.get("template"))
-    if c.get("vdd") is not None:
-        com[("CORNER", "VTSAT_VDD")] = f(c["vdd"])
-    com[("CORNER", "VTSAT_TEMP")] = f(c.get("temperature_C", 25))
-    for k, v in (c.get("values") or {}).items():
-        com[("VALUES.VTSAT", k)] = f(v)
-    doe = cfg["doe"]
-    cel[("CONDITION", "VOP")] = ", ".join(f(v) for v in doe["vops"])
-    for k, ax in RANGE_KEYS.items():
-        cel[("VARIATION", k)] = ", ".join(f(v) for v in doe["ranges"][ax])
-    for k, ax in (("WL_RATIO", "wl_ratio"), ("CPL", "cpl")):
-        r = (doe.get(ax) or {}).get("range")
-        cel[("VARIATION", k)] = ", ".join(f(v) for v in r) if r else "OFF"
-    vals = dict(dt.get("values") or {})
-    for d in DEVS:
-        a, b = vals.pop(f"SPICE_MODEL_{d}1", None), vals.pop(f"SPICE_MODEL_{d}2", None)
-        if a is not None and (b is None or a == b):
-            cel[(d, "MODEL")] = f(a)
+    # 한 값으로 적은 corner_mc 항목은 mode 별로 펼친다
+    mc = cfg.setdefault("corner_mc", {})
+    for k in ("corners", "deck_out_dir", "sim_dirs"):
+        if mc.get(k) is not None and not isinstance(mc[k], dict):
+            mc[k] = {m: mc[k] for m in modes}
+    # 폴더를 안 적은 JSON 은 work_dir 아래를 쓴다. 거기 이미 덱이 있으면 계속 쓰도록 그 위치를 적는다
+    wd = Path(cfg["work_dir"])
+    for m in modes:
+        if not cfg["modes"][m].get("deck_out_dir"):
+            d = wd / "00_gen_decks" / m
+            cfg["modes"][m]["deck_out_dir"] = str(d) if d.is_dir() and any(d.glob("*.in")) else None
+        d = wd / "00d_corner_mc" / m / "decks"
+        if not (mc.get("deck_out_dir") or {}).get(m) and d.is_dir() and any(d.glob("*.in")):
+            mc.setdefault("deck_out_dir", {})[m] = str(d)
+    cor = cfg.setdefault("corners", {})
+    d = wd / "00c_corners" / "decks"
+    if not cor.get("deck_out_dir") and d.is_dir() and any(d.glob("*.in")):
+        cor["deck_out_dir"] = str(d)
+
+    dflt = parse_text(COMMON_TEXT, "기본값")
+    for sec, k, p, kind in TABLE:
+        v = _get_path(cfg, p)
+        m = next((x for x in p.split(".") if x in ("read", "write")), None)
+        if m and m not in modes:
+            if sec == "TEMPLATE":
+                com[(sec, k)] = ""
+            continue
+        if v is None and p.startswith(("corners.names", "corners.temperature", "corners.use_", "corners.per_", "corners.result.",
+                                       "corner_mc.corners", "corner_mc.n_", "corner_mc.seed", "corner_mc.width",
+                                       "simulate.", "yield_target.bits")):
+            continue           # JSON 에 없으면 프로그램 기본값으로 돈다 = INI 기본값과 같으니 보이는 대로 둔다
+        if v is None and p.endswith(".deck_name"):
+            continue
+        tx = _show(kind, v)
+        if sec == "DECK" and kind in ("d", "dl"):
+            if tx:
+                pdk[(f"{cell}.DECK", k)] = tx      # 덱 폴더는 이 cell·이 PDK 에만 맞는 값
+        elif sec in ("CONDITION", "VARIATION"):
+            cel[(sec, k)] = tx
+        elif tx or dflt.get((sec, k)):
+            com[(sec, k)] = tx
+    if len(modes) < 2:
+        cel[("CONDITION", "MODES")] = ", ".join(modes)
+
+    def free(sec: str, vals: Dict[str, Any], names: List[str]) -> None:
+        """template 값: JSON 에 있는 것만. INI 기본값에만 있는 이름은 비워서 없앤다."""
+        for k in names:
+            com.setdefault((sec, k), "")
+        for k, v in vals.items():
+            com[(sec, k)] = f(v) if f(v) != "" else '""'
+    vals = dict((cfg.get("deck_template") or {}).get("values") or {})
+    for d_ in DEVS:
+        a, b = vals.pop(f"SPICE_MODEL_{d_}1", None), vals.pop(f"SPICE_MODEL_{d_}2", None)
+        if a is not None and a == b:
+            cel[(d_, "MODEL")] = f(a)
         else:
             for n, v in (("MODEL1", a), ("MODEL2", b)):
                 if v is not None:
-                    cel[(d, n)] = f(v)
+                    cel[(d_, n)] = f(v)
         for k in ("W", "L", "NFIN"):
-            v = vals.pop(_short(d)[k][0], None)
-            if v is not None:
-                cel[(d, k)] = f(v)
-    for d, k in (("PG", "PGR_NFIN"), ("PD", "PDR_NFIN")):
-        if k in vals:
-            cel[(d, k)] = f(vals.pop(k))
-    for k in ("SPICE_LIB", "CORNER", "GLOBAL", "LOCAL_RDF", "LOCAL_GEO"):
-        if k in vals:
-            pdk[("PDK", k)] = f(vals.pop(k))
-    for k, v in vals.items():
-        com[("VALUES", k)] = f(v)
-
-    # 위 항목으로 표현하지 못한 값은 [ADVANCED] 에 그대로 옮긴다
-    def assemble() -> Dict[str, Any]:
-        flat = _check_layer(parse_text(COMMON_TEXT, "기본값"), "기본값", [])
-        for lay in (com, cel, pdk):
-            flat.update({k: str(v) for k, v in lay.items()})
-        from .doe import merge_doe
-        out = build(Target("n", "c", "p"), flat, Path("w"), [])
-        out["doe"] = merge_doe(out["doe"])
-        return out
-    new = assemble()
-    skip = {"node", "work_dir", "z_target", "yield_target", "target"}
-    skip_leaf = {"deck_out_dir", "sim_dirs", "template", "include", "values", "template_dir", "template_glob",
-                 "left_measure", "right_measure"}
-
-    def walk(a: Any, b: Any, pre: str) -> None:
-        for k, v in a.items():
-            p = f"{pre}.{k}" if pre else k
-            if p in skip or (k in skip_leaf and v != b.get(k) and not (k.endswith("_measure") and v)):
+            name = _short(d_)[k][0]
+            if name in vals and not re.match(r"^[-+.\d]", f(vals[name])):
+                cel[(d_, k)] = ""              # 숫자가 아닌 식은 [VALUES] 에 그대로 둔다
                 continue
-            w = b.get(k) if isinstance(b, dict) else None
-            if isinstance(v, dict) and isinstance(w, dict):
-                walk(v, w, p)
-            elif v != w and not (v is None and w is None):
+            v = vals.pop(name, None)
+            cel[(d_, k)] = "" if v is None else f(v)
+    for d_, k in (("PG", "PGR_NFIN"), ("PD", "PDR_NFIN")):
+        v = vals.pop(k, None)
+        cel[(d_, k)] = "" if v is None else f(v)
+    for k in ("SPICE_LIB", "CORNER", "GLOBAL", "LOCAL_RDF", "LOCAL_GEO"):
+        v = vals.pop(k, None)
+        pdk[("PDK", k)] = "" if v is None else f(v)
+    free("VALUES", vals, [k for s, k in dflt if s == "VALUES"])
+    free("VALUES.TR", cor.get("values") or {}, [k for s, k in dflt if s == "VALUES.TR"])
+    for T, m in _M:
+        if m in modes:
+            mv = dict(cfg["modes"][m].get("values") or {})
+            t = cfg["modes"][m].get("temperature_C")
+            if t is not None and "TEMP" in mv and f(mv["TEMP"]) == f(t):
+                mv.pop("TEMP")
+            free(f"VALUES.{T}", mv, [])
+    for n, v in (cor.get("corner_values") or {}).items():
+        com[("CORNER_NAME", n)] = f(v)
+
+    # 표에 없는 항목은 [ADVANCED] 에 그대로 옮긴다 (모르는 키를 조용히 버리지 않는다)
+    known = {p for _, _, p, _ in TABLE}
+    done = {"node", "work_dir", "z_target", "deck_template.values", "corners.values", "corners.corner_values"}
+    done |= {f"modes.{m}.{k}" for m in modes for k in ("values", "result.type")}
+    done |= {f"corner_mc.{k}" for k in ("corners", "deck_out_dir", "sim_dirs") if not isinstance((given.get("corner_mc") or {}).get(k), dict)}
+
+    def rest(o: Any, pre: str) -> None:
+        for k, v in o.items():
+            p = f"{pre}.{k}" if pre else k
+            if p in known or p in done:
+                continue
+            if isinstance(v, dict) and v and "." not in k and not any("." in str(x) for x in v):
+                rest(v, p)
+            elif not (p.startswith("modes.") and k in ("template_dir", "template_glob") and v == _DEFAULT_TPL.get(k)):
                 com[("ADVANCED", p)] = json.dumps(v, ensure_ascii=False)
-    walk(cfg, new, "")
+    rest(given, "")
     if any(k[0] == "ADVANCED" for k in com):
-        notes.append("INI 항목에 없는 고급 설정은 common.ini 의 [ADVANCED] 에 옮겼습니다: "
+        notes.append("INI 에 이름이 없는 JSON 항목은 [ADVANCED] 에 그대로 옮겼습니다: "
                      + ", ".join(k for s, k in com if s == "ADVANCED"))
-    if any((mm.get("template_dir") and not mm.get("template")) for mm in cfg["modes"].values()):
-        notes.append("예전 template_dir 방식은 INI 로 옮길 수 없습니다. common.ini [TEMPLATE] 을 채우세요.")
     cell_text = CELL_TEXT
-    for d in DEVS:
-        if (d, "MODEL1") in cel or (d, "MODEL2") in cel:      # MODEL 줄 대신 MODEL1 / MODEL2
-            cell_text = re.sub(rf"(\[{d}\]\n)MODEL = TODO\n", r"\1", cell_text)
+    for d_ in DEVS:
+        if (d_, "MODEL") not in cel:                          # MODEL 줄 대신 MODEL1 / MODEL2 (또는 없음)
+            cell_text = re.sub(rf"(\[{d_}\]\n)MODEL = TODO\n", r"\1", cell_text)
     return make_text(COMMON_TEXT, com), make_text(cell_text, cel), make_text(PDK_TEXT, pdk), notes
 
+
+_DEFAULT_TPL = {"template_dir": None, "template_glob": "*{prefix}-{start}_{vop}V*.in"}

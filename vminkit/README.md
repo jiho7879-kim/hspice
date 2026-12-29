@@ -46,7 +46,7 @@ python /공용/vminkit/start.py --config my_node.json                        # �
 
 ```
 nodes/                      공용 폴더(vminkit/nodes)와 내 작업 폴더(nodes) 두 곳에서 찾는다. 같은 이름이면 내 것이 우선
-  common.ini                template 경로, 측정 이름, 수율 목표, OFFSET 등 공용 기본값
+  common.ini                template 경로(INCLUDE / SNMR / BWRM / TR), 측정 이름, 덱·결과 폴더, 수율 목표 등 공용 기본값
   8nm/cells/HD.ini          트랜지스터 모델 이름, 크기, fin 수, 온도, Vop, 공정 변동 범위
   8nm/pdk/LPP_v1.1.ini      SPICE_LIB, corner. 파일 이름 = <PLATFORM>_<VERSION>
 work/8nm/HD/LPP_v1.1/       결과. config.json = 합쳐진 최종 적용값
@@ -65,13 +65,116 @@ work/8nm/HD/LPP_v1.1/       결과. config.json = 합쳐진 최종 적용값
   READ_TEMP = 105
   ```
 - 우선순위: 기본값 < common.ini(공용 < 내 폴더) < cell < PDK < PDK 의 `[cell]`.
-- template 의 다른 `#이름#` 은 `[VALUES] 이름 = 값` (한 mode 만이면 `[VALUES.READ]`, `[VALUES.WRITE]`, `[VALUES.VTSAT]`).
+- template 의 다른 `#이름#` 은 `[VALUES] 이름 = 값` (한 용도만이면 `[VALUES.SNMR]`, `[VALUES.BWRM]`, `[VALUES.TR]`).
   INI 항목에 없는 고급 설정은 `[ADVANCED]` 에 아래 JSON 의 경로로: `simulate.queue = "pss_short"`.
+- template 은 용도마다 따로 적는다. corner MC 덱은 SNMR / BWRM template 을 같이 쓴다. 다른 PDK 나 cell 만 다르면 그 INI 의 `[TEMPLATE]` 에 다른 것만 적는다.
 - 덱을 다른 디스크에 두려면 `[DECK] DECK_DIR = /scratch/...`. template 상대경로는 그 INI 파일 폴더 기준이다.
 - 덱을 만들기 전에 빠진 값, 없는 파일, 잘못된 숫자를 한꺼번에 알려 준다.
 - 덱이나 결과가 이미 있는데 INI 값이 바뀌면 다른 항목을 보여 주고 멈춘다. 되돌리거나, 새 PDK 버전으로 따로 돌리거나,
   start.py 에서 "바뀐 값으로 계속" 을 고른다 (예전 값은 `config_<시각>.json` 으로 남는다).
 - 모든 단계의 `--config` 에 `8nm/HD/LPP_v1.1` 을 그대로 쓸 수 있다. 예전 JSON 도 계속 되고, 메뉴 "JSON 설정을 INI 로 바꾸기" 로 옮길 수 있다.
+  변환하면 최종 적용값을 JSON 과 하나씩 대조해서 다른 것을 보여 준다. 이미 만든 덱·결과 폴더는 PDK 파일의 `[<cell>.DECK]` 로 이어진다.
+
+<details><summary>INI 항목 ↔ JSON 키 대응표</summary>
+
+| INI | JSON |
+|---|---|
+| `[TEMPLATE] INCLUDE` | `deck_template.include` |
+| `[TEMPLATE] TR` | `corners.template` |
+| `[TEMPLATE] SNMR` | `modes.read.template` |
+| `[TEMPLATE] BWRM` | `modes.write.template` |
+| `[MEASURE] TR_FILE` | `corners.result.pattern` |
+| `[MEASURE] TR_PU` | `corners.result.pu` |
+| `[MEASURE] TR_PG` | `corners.result.pg` |
+| `[MEASURE] TR_PD` | `corners.result.pd` |
+| `[MEASURE] TR_UNIT` | `corners.result.unit` |
+| `[MEASURE] SNMR` | `modes.read.result.measure` |
+| `[MEASURE] SNMR_FILE` | `modes.read.result.pattern` |
+| `[MEASURE] SNMR_LEFT_FILE` | `modes.read.result.left_pattern` |
+| `[MEASURE] SNMR_LEFT` | `modes.read.result.left_measure` |
+| `[MEASURE] SNMR_RIGHT_FILE` | `modes.read.result.right_pattern` |
+| `[MEASURE] SNMR_RIGHT` | `modes.read.result.right_measure` |
+| `[MEASURE] SNMR_METRIC` | `modes.read.metric` |
+| `[MEASURE] SNMR_UNIT` | `modes.read.value_unit` |
+| `[MEASURE] SNMR_FLOOR_MV` | `modes.read.snm_floor_mV` |
+| `[MEASURE] BWRM` | `modes.write.result.measure` |
+| `[MEASURE] BWRM_FILE` | `modes.write.result.pattern` |
+| `[MEASURE] BWRM_LEFT_FILE` | `modes.write.result.left_pattern` |
+| `[MEASURE] BWRM_LEFT` | `modes.write.result.left_measure` |
+| `[MEASURE] BWRM_RIGHT_FILE` | `modes.write.result.right_pattern` |
+| `[MEASURE] BWRM_RIGHT` | `modes.write.result.right_measure` |
+| `[MEASURE] BWRM_METRIC` | `modes.write.metric` |
+| `[MEASURE] BWRM_UNIT` | `modes.write.value_unit` |
+| `[MEASURE] BWRM_FLOOR_MV` | `modes.write.snm_floor_mV` |
+| `[TARGET] ARRAY_MB` | `yield_target.array_mb` |
+| `[TARGET] YIELD` | `yield_target.yield` |
+| `[TARGET] BITS_PER_MB` | `yield_target.bits_per_mb` |
+| `[TARGET] Z` | `yield_target.z` |
+| `[DECK] N_COND` | `doe.n_cond` |
+| `[DECK] PATTERN` | `deck.pattern` |
+| `[DECK] VTH_UNIT` | `deck.vth_unit` |
+| `[DECK] TR_DIR` | `corners.deck_out_dir` |
+| `[DECK] TR_RESULT_DIR` | `corners.sim_dirs` |
+| `[DECK] SNMR_NAME` | `modes.read.deck_name` |
+| `[DECK] SNMR_DIR` | `modes.read.deck_out_dir` |
+| `[DECK] SNMR_RESULT_DIR` | `modes.read.sim_dirs` |
+| `[DECK] SNMR_MC_DIR` | `corner_mc.deck_out_dir.read` |
+| `[DECK] SNMR_MC_RESULT_DIR` | `corner_mc.sim_dirs.read` |
+| `[DECK] BWRM_NAME` | `modes.write.deck_name` |
+| `[DECK] BWRM_DIR` | `modes.write.deck_out_dir` |
+| `[DECK] BWRM_RESULT_DIR` | `modes.write.sim_dirs` |
+| `[DECK] BWRM_MC_DIR` | `corner_mc.deck_out_dir.write` |
+| `[DECK] BWRM_MC_RESULT_DIR` | `corner_mc.sim_dirs.write` |
+| `[CONDITION] VOP` | `doe.vops` |
+| `[CONDITION] READ_TEMP` | `modes.read.temperature_C` |
+| `[CONDITION] WRITE_TEMP` | `modes.write.temperature_C` |
+| `[CORNER] NAMES` | `corners.names` |
+| `[CORNER] VTSAT_VDD` | `corners.vdd` |
+| `[CORNER] VTSAT_TEMP` | `corners.temperature_C` |
+| `[CORNER] USE_INCLUDE` | `corners.use_include` |
+| `[CORNER] PER_TEMPERATURE` | `corners.per_temperature` |
+| `[CORNER] MC_POINTS` | `corner_mc.n_points` |
+| `[CORNER] MC_SEED` | `corner_mc.seed` |
+| `[CORNER] MC_WIDTH` | `corner_mc.width` |
+| `[CORNER] SNMR_MC_CORNERS` | `corner_mc.corners.read` |
+| `[CORNER] BWRM_MC_CORNERS` | `corner_mc.corners.write` |
+| `[DOE] METHOD` | `doe.method` |
+| `[DOE] DECK_PREFIX` | `doe.deck_prefix` |
+| `[DOE] START` | `doe.start` |
+| `[DOE] N_DESIGN` | `doe.n_design` |
+| `[DOE] WL_RATIO_ONE` | `doe.wl_ratio.one_fraction` |
+| `[DOE] WL_RATIO_DECIMALS` | `doe.wl_ratio.decimals` |
+| `[DOE] CPL_ZERO` | `doe.cpl.zero_fraction` |
+| `[DOE] CPL_DECIMALS` | `doe.cpl.decimals` |
+| `[DOE] CPL_MODES` | `doe.cpl.modes` |
+| `[DOE] SNMR_SEED` | `doe.seeds.read` |
+| `[DOE] SNMR_QUADRANT` | `doe.quadrant_weights.read` |
+| `[DOE] BWRM_SEED` | `doe.seeds.write` |
+| `[DOE] BWRM_QUADRANT` | `doe.quadrant_weights.write` |
+| `[VARIATION] WL_RATIO` | `doe.wl_ratio.range` |
+| `[VARIATION] CPL` | `doe.cpl.range` |
+| `[VARIATION] NFET_VT` | `doe.ranges.cn` |
+| `[VARIATION] PFET_VT` | `doe.ranges.pu` |
+| `[VARIATION] PGPD_VT_SKEW` | `doe.ranges.sk` |
+| `[VARIATION] LOCAL` | `doe.ranges.loc` |
+| `[VARIATION] MOBILITY` | `doe.ranges.mom` |
+| `[VARIATION] PGPD_LOCAL_SKEW` | `doe.ranges.l_sk` |
+| `[VARIATION] PGPD_MOBILITY_SKEW` | `doe.ranges.m_sk` |
+| `[SIMULATE] VERSION` | `simulate.version` |
+| `[SIMULATE] COMMAND` | `simulate.command` |
+| `[SIMULATE] QUEUE` | `simulate.queue` |
+| `[SIMULATE] USER` | `simulate.user` |
+| `[SIMULATE] JOBS` | `simulate.jobs` |
+| `[SIMULATE] STATUS_COMMAND` | `simulate.status_command` |
+| `[SIMULATE] JOBID_REGEX` | `simulate.jobid_regex` |
+| `[SIMULATE] POLL_SEC` | `simulate.poll_sec` |
+| `[SIMULATE] CLEANUP` | `simulate.cleanup.enabled` |
+| `[SIMULATE] CLEANUP_KEEP` | `simulate.cleanup.keep` |
+
+표에 없는 값: 트랜지스터 모델 이름·크기·fin 수·OFFSET 은 `deck_template.values` / `corners.values` 의 `#이름#` 이고, 그 밖의 JSON 키는 변환할 때 `[ADVANCED]` 에 그대로 옮긴다.
+
+</details>
+
 
 ## 공용(추천) 모델
 
