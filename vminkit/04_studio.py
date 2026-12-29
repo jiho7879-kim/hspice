@@ -8,7 +8,7 @@
 
 화면
   - 왼쪽: 수율 목표(array Mb, yield → z)와 공정 조건. 축·범위·기준값은 모델 meta 에서 자동으로 온다.
-  - 현재 조건 Vmin: 왼쪽 패널의 조건 한 점에서 모드별 Vmin (모델 불확도 ±1σ), Vmin (= read · write 중 큰 값), mu / sigma / z 곡선.
+  - 현재 조건 Vmin: 왼쪽 패널의 조건 한 점에서 모드별 Vmin, Vmin (= read · write 중 큰 값), mu / sigma / z 곡선.
   - 단일축: 한 축만 움직였을 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계 (process window), Global corner box.
   - 민감도: 축마다 학습 범위 끝까지 옮겼을 때 Vmin 변화 (tornado).
@@ -53,8 +53,6 @@ MODEL_COLORS = ["#3451D1", "#E0661A", "#1E8E4E", "#9C36B5", "#0C8599", "#C2255C"
 FONT_CANDIDATES = ["Pretendard", "Noto Sans KR", "Noto Sans CJK KR", "NanumGothic", "NanumBarunGothic",
                    "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "WenQuanYi Zen Hei",
                    "Segoe UI", "DejaVu Sans"]
-BADGE = {"ok": (C["ok"], C["ok_soft"]), "warn": (C["warn"], C["warn_soft"]),
-         "bad": (C["bad"], C["bad_soft"]), "info": (C["accent"], C["accent_soft"])}
 
 
 def qss(font: str) -> str:
@@ -95,7 +93,6 @@ QLabel#subtle {{ color: {c['subtle']}; font-size: 8.5pt; }}
 QLabel#kpi {{ font-size: 16pt; font-weight: 700; }}
 QLabel#kpibad {{ font-size: 16pt; font-weight: 700; color: {c['bad']}; }}
 QLabel#kpi:disabled, QLabel#kpibad:disabled {{ color: {c['subtle']}; }}
-QLabel#flag {{ color: {c['warn']}; font-size: 8.5pt; font-weight: 600; }}
 QPushButton {{ background: {c['surface']}; border: 1px solid {c['border_strong']}; border-radius: 6px;
                padding: 6px 14px; }}
 QPushButton:hover {{ border-color: {c['accent']}; background: {c['accent_soft']}; }}
@@ -115,18 +112,15 @@ QLineEdit, QComboBox, QSpinBox {{ background: {c['surface']}; border: 1px solid 
                                   border-radius: 6px; padding: 3px 8px; min-height: 22px;
                                   selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {c['accent']}; }}
-QLineEdit[bad="true"] {{ background: {c['warn_soft']}; border-color: {c['warn']}; color: {c['warn']}; }}
 QComboBox QAbstractItemView {{ background: {c['surface']}; border: 1px solid {c['border']};
                                selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
 QFrame#cell {{ background: {c['bg']}; border: 1px solid {c['border']}; border-radius: 8px; }}
 QFrame#cell[state="changed"] {{ background: {c['accent_soft']}; }}
-QFrame#cell[state="bad"] {{ background: {c['warn_soft']}; border-color: {c['warn']}; }}
 QFrame#cell:hover, QFrame#cell[sel="true"] {{ border: 1px solid {c['accent']}; }}
 QFrame#cell[sel="true"] {{ border: 2px solid {c['accent']}; }}
 QFrame#cell QLineEdit {{ background: transparent; border: none; padding: 0; min-height: 20px; font-size: 11.5pt;
     color: {c['muted']}; }}
 QFrame#cell[state="changed"] QLineEdit {{ color: {c['text']}; font-weight: 700; }}
-QFrame#cell[state="bad"] QLineEdit {{ color: {c['warn']}; font-weight: 700; }}
 QFrame#cellbox {{ background: {c['bg']}; border: none; border-radius: 10px; }}
 QPushButton#step {{ padding: 0; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; }}
 QLabel#sidehead {{ font-weight: 700; font-size: 10.5pt; }}
@@ -430,13 +424,6 @@ if _QT:
         w.style().unpolish(w)
         w.style().polish(w)
 
-    def _badge(w, kind: str, text: str) -> None:
-        fg, bg = BADGE[kind]
-        w.setText(text)
-        w.setStyleSheet(f"background:{bg}; color:{fg}; border-radius:9px; padding:2px 10px; font-size:8.5pt;"
-                        f" font-weight:600;")
-        w.setVisible(bool(text))
-
     class Canvas(QW.QWidget):
         """matplotlib 그림 한 장."""
 
@@ -483,7 +470,7 @@ if _QT:
         def __init__(self, knob: float = 6.5, thick: float = 4, height: int = 24, live: bool = True) -> None:
             super().__init__()
             self.knob, self.thick, self.live = knob, thick, live
-            self.lo, self.hi, self.base, self.v, self.bad = 0.0, 1.0, 0.0, 0.0, False
+            self.lo, self.hi, self.base, self.v = 0.0, 1.0, 0.0, 0.0
             self.setFixedHeight(height)
             self.setMinimumWidth(40)
             self.setSizePolicy(QW.QSizePolicy.Policy.Expanding, QW.QSizePolicy.Policy.Fixed)
@@ -492,8 +479,8 @@ if _QT:
             else:
                 self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
 
-        def set_state(self, lo: float, hi: float, base: float, v: float, bad: bool) -> None:
-            self.lo, self.hi, self.base, self.v, self.bad = lo, hi, base, v, bad
+        def set_state(self, lo: float, hi: float, base: float, v: float) -> None:
+            self.lo, self.hi, self.base, self.v = lo, hi, base, v
             self.update()
 
         def _x(self, v: float) -> float:
@@ -521,7 +508,7 @@ if _QT:
             p = QtGui.QPainter(self)
             p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
             y, h = self.height() / 2.0, self.thick
-            col = QtGui.QColor(C["warn"] if self.bad else C["accent"])
+            col = QtGui.QColor(C["accent"])
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QtGui.QColor(C["border"]))
             x0, x1 = self._x(self.lo), self._x(self.hi)
@@ -566,15 +553,12 @@ if _QT:
         updated = QtCore.Signal()
         signed = False
 
-        def __init__(self, name: str, title: str, lo: float, hi: float, base: float, unit: str,
-                     extrap: bool = True) -> None:
+        def __init__(self, name: str, title: str, lo: float, hi: float, base: float, unit: str) -> None:
             super().__init__()
             self.name, self.title, self.lo, self.hi, self.base, self.unit = name, title, lo, hi, base, unit
-            self.extrap = extrap          # False: 계산식 축 (NBL) → 학습 범위 / 외삽 표시 없음, 슬라이더 폭만
             self.nd = _decimals(lo, hi)
             self.step = 1.0 if unit in ("mV", "%") else 0.01
             self.value = base
-            self.force_bad = False        # PG / PD 조합이 학습 범위 밖 (_pair_note 가 정한다)
             self.edit = QW.QLineEdit()
             self.edit.editingFinished.connect(self._on_edit)
             self.edit.installEventFilter(self)
@@ -583,10 +567,6 @@ if _QT:
         def is_changed(self) -> bool:
             return abs(self.value - round(self.base, self.nd)) > 1e-12
 
-        @property
-        def bad(self) -> bool:
-            return self.force_bad or (self.extrap and (self.value < self.lo - 1e-9 or self.value > self.hi + 1e-9))
-
         def text(self) -> str:
             t = _fmt(self.value, self.nd)
             return "+" + t if self.signed and self.unit == "mV" and self.value > 0 else t
@@ -594,7 +574,7 @@ if _QT:
         def range_text(self) -> str:
             u = f" {self.unit}" if self.unit in ("mV", "%") else ""
             rng = f"{_fmt(self.lo, self.nd)} … {_fmt(self.hi, self.nd)}{u}"
-            return f"학습 범위 {rng}" if self.extrap else f"조작 범위 {rng}"
+            return f"범위 {rng}"
 
         def eventFilter(self, obj, ev) -> bool:  # noqa: N802
             if obj is self.edit and ev.type() == QtCore.QEvent.Type.KeyPress and \
@@ -622,7 +602,7 @@ if _QT:
 
         def show_state(self) -> None:
             self.edit.setText(self.text())
-            self.track.set_state(self.lo, self.hi, self.base, self.value, self.bad)
+            self.track.set_state(self.lo, self.hi, self.base, self.value)
             self._style()
             self.updated.emit()
 
@@ -644,9 +624,9 @@ if _QT:
 
     class AxisRow(AxisCtl):
         """한 줄: 이름 · R/W · 슬라이더 · 입력칸 · 단위 · 되돌리기."""
-        def __init__(self, name: str, title: str, lo: float, hi: float, base: float, unit: str, extrap: bool = True,
+        def __init__(self, name: str, title: str, lo: float, hi: float, base: float, unit: str,
                      label: Optional[str] = None, modes: str = "", tip: str = "") -> None:
-            super().__init__(name, title, lo, hi, base, unit, extrap)
+            super().__init__(name, title, lo, hi, base, unit)
             h = QW.QHBoxLayout(self)
             h.setContentsMargins(0, 0, 0, 0)
             h.setSpacing(6)
@@ -675,8 +655,6 @@ if _QT:
             self.show_state()
 
         def _style(self) -> None:
-            self.edit.setProperty("bad", "true" if self.bad else "false")
-            _repolish(self.edit)
             self.lab.setStyleSheet("font-weight:700;" if self.is_changed else f"color:{C['muted']};")
             self.btn.setVisible(self.is_changed)
 
@@ -703,9 +681,8 @@ if _QT:
             self.show_state()
 
         def _style(self) -> None:
-            self.setProperty("state", "bad" if self.bad else "changed" if self.is_changed else "")
-            self.setToolTip("\n".join(x for x in (f"{self.title}  [{self.name}]", self.range_text(), self.note,
-                                                  "외삽" if self.bad else "") if x))
+            self.setProperty("state", "changed" if self.is_changed else "")
+            self.setToolTip("\n".join(x for x in (f"{self.title}  [{self.name}]", self.range_text(), self.note) if x))
             _repolish(self)
             _repolish(self.edit)
 
@@ -754,10 +731,8 @@ if _QT:
             self.track.moved.connect(lambda x: self.cell and self.cell.slide(x))
             v.addWidget(self.track)
             h = QW.QHBoxLayout()
-            self.lo, self.mid, self.hi = _lab("", "subtle"), _lab("", "subtle"), _lab("", "subtle")
+            self.lo, self.hi = _lab("", "subtle"), _lab("", "subtle")
             h.addWidget(self.lo)
-            h.addStretch(1)
-            h.addWidget(self.mid)
             h.addStretch(1)
             h.addWidget(self.hi)
             v.addLayout(h)
@@ -789,11 +764,7 @@ if _QT:
             if c is None:
                 return
             self.edit.setText(c.text())
-            self.edit.setProperty("bad", "true" if c.bad else "false")
-            _repolish(self.edit)
-            self.track.set_state(c.lo, c.hi, c.base, c.value, c.bad)
-            self.mid.setText("외삽" if c.bad else "")
-            self.mid.setStyleSheet(f"color:{C['warn']}; font-weight:600;" if c.bad else "")
+            self.track.set_state(c.lo, c.hi, c.base, c.value)
             self.btn.setVisible(c.is_changed)
 
     class Fold(QW.QWidget):
@@ -867,7 +838,7 @@ if _QT:
             self.pending = False
             self.folds: Dict[str, bool] = {}                   # 접는 묶음 제목 → 펼침
             self.sel_cell = ""                                 # 표에서 선택한 칸 이름
-            self.pair_rows: Dict[str, tuple] = {}              # 공통 축 → (PG row, PD row, 경고 label)
+            self.pair_rows: Dict[str, tuple] = {}              # 공통 축 → (PG row, PD row)
 
             fams = set(QtGui.QFontDatabase.families())
             self.family = next((f for f in FONT_CANDIDATES if f in fams), QW.QApplication.font().family())
@@ -1251,7 +1222,7 @@ if _QT:
 
         # -- 왼쪽 패널 ------------------------------------------------------------------
         def _sidebar(self, axes: List[str]) -> None:
-            from core.studio_engine import ASSIST_AXES, VIRTUAL_AXES, axis_label, axis_unit
+            from core.studio_engine import ASSIST_AXES, axis_label, axis_unit
             inner = QW.QWidget()
             inner.setObjectName("sideinner")
             l = QW.QVBoxLayout(inner)
@@ -1303,7 +1274,7 @@ if _QT:
 
             hr = QW.QHBoxLayout()
             t = _lab("공정 변수", "sidehead")
-            t.setToolTip("막대 = 학습 범위, 눈금 = 기준값. 범위 밖 값도 입력 가능 (주황 = 외삽)\n"
+            t.setToolTip("막대 = 학습 범위, 눈금 = 기준값. 범위 밖 값도 입력 가능\n"
                          "↑/↓ = 1 mV, 0.01 step · 슬라이더 더블클릭 = 기준값")
             hr.addWidget(t)
             hr.addStretch(1)
@@ -1322,7 +1293,7 @@ if _QT:
                     lo, hi = self.engine.axis_range(a)
                     used = {sl.mode for sl in self.engine.slots.values() if self.engine.applies(sl, a)}
                     r = AxisRow(a, axis_label(a), lo, hi, self.engine.default_value(a), axis_unit(a),
-                                extrap=a not in VIRTUAL_AXES, label=axis_label(a).split()[0],
+                                label=axis_label(a).split()[0],
                                 modes=" ".join(m for m, k in (("R", "read"), ("W", "write")) if k in used),
                                 tip=tips.get(a, ""))
                     r.changed.connect(self._on_axis)
@@ -1343,7 +1314,6 @@ if _QT:
             grid.setColumnMinimumWidth(0, 60)
             self.cell_editor = CellEditor()
             cells: List[AxisCell] = []
-            warns = []
             shown = set()
 
             def cell(row: int, col: int, *a) -> "AxisCell":
@@ -1377,9 +1347,7 @@ if _QT:
                         c = cell(n, 2 + j, f"{com} {sign} {sk}", f"{side} {what}", clo + slo, chi + shi, b, unit)
                         c.changed.connect(lambda _n, _v, k=com: self._on_pair(k))
                         pair.append(c)
-                    w = _lab("", "flag", wrap=True)
-                    warns.append(w)
-                    self.pair_rows[com] = (pair[0], pair[1], w)
+                    self.pair_rows[com] = (pair[0], pair[1])
                     shown.update((com, sk))
             if cells:
                 for j, t in enumerate(("PU", "PG", "PD")):
@@ -1388,8 +1356,6 @@ if _QT:
                     grid.addWidget(h, 0, j + 1)
                     grid.setColumnStretch(j + 1, 1)
                 l.addLayout(grid)
-                for w in warns:
-                    l.addWidget(w)
                 l.addWidget(self.cell_editor)
                 self._select_cell(next((c for c in cells if c.name == self.sel_cell), cells[0]))
             for a in axes:
@@ -1630,34 +1596,17 @@ if _QT:
         def _on_pair(self, com: str) -> None:
             """PG / PD 입력 → 모델 축 (공통, skew)."""
             from core.studio_engine import from_pgpd
-            pg, pd, _w = self.pair_rows[com]
+            pg, pd = self.pair_rows[com]
             self.values[com], self.values[self._pair_sk(com)] = from_pgpd(pg.value, pd.value)
             self._pair_note(com)
             self._mark_pending()
 
-        def _pair_bad(self, com: str) -> List[str]:
-            sk = self._pair_sk(com)
-            c, k = self.values[com], self.values[sk]
-            (clo, chi), (slo, shi) = self.engine.axis_range(com), self.engine.axis_range(sk)
-            nd = _decimals(clo, chi) + 1
-            bad = []
-            if not (slo - 1e-9 <= k <= shi + 1e-9):
-                bad.append(f"PG−PD {_fmt(2 * k, nd)} (학습 {_fmt(2 * slo, nd)} … {_fmt(2 * shi, nd)})")
-            if not (clo - 1e-9 <= c <= chi + 1e-9):
-                bad.append(f"(PG+PD)/2 {_fmt(c, nd)} (학습 {_fmt(clo, nd)} … {_fmt(chi, nd)})")
-            return bad
-
         def _pair_note(self, com: str) -> None:
-            """PG·PD 차이가 skew 학습 범위를 넘거나 평균이 공통 축 범위를 넘으면 경고."""
-            pg, pd, w = self.pair_rows[com]
-            bad = self._pair_bad(com)
+            """PG / PD 칸 툴팁: 모델에 실제로 들어가는 값."""
             sk = self._pair_sk(com)
             nd = _decimals(*self.engine.axis_range(com)) + 1
-            w.setText(f"⚠ {pg.title[3:]} 외삽: " + ";  ".join(bad) if bad else "")
-            w.setVisible(bool(bad))
-            for c in (pg, pd):
+            for c in self.pair_rows[com]:
                 c.note = f"모델 입력: {com} {_fmt(self.values[com], nd)}, {sk} {_fmt(self.values[sk], nd)}"
-                c.force_bad = bool(bad)
                 c.show_state()
 
         def _sync_rows(self) -> None:
@@ -1665,7 +1614,7 @@ if _QT:
             from core.studio_engine import to_pgpd
             for a, r in self.rows.items():
                 r.set_value(self.values[a], emit=False)
-            for com, (pg, pd, _w) in self.pair_rows.items():
+            for com, (pg, pd) in self.pair_rows.items():
                 g, d = to_pgpd(self.values[com], self.values[self._pair_sk(com)])
                 pg.set_value(g, emit=False)
                 pd.set_value(d, emit=False)
@@ -1806,12 +1755,11 @@ if _QT:
                 else:
                     s = self.engine.slots[n]
                     title = s.title + (f"  {s.temperature:g}°C" if s.temperature is not None else "")
-                k = {"val": _lab("—", "kpi"), "sub": _lab("", "muted"), "badge": _lab("")}
-                k["badge"].setVisible(False)
+                k = {"val": _lab("—", "kpi"), "sub": _lab("", "muted")}
                 name = _lab(title, "bold")
                 if n == "__chip__":
                     name.setToolTip("Read / Write 중 높은 값")
-                for j, w in enumerate((bar, name, k["val"], k["sub"], k["badge"])):
+                for j, w in enumerate((bar, name, k["val"], k["sub"])):
                     g.addWidget(w, i, j, Qt.AlignmentFlag.AlignVCenter)
                 self.kpi[n] = k
             self.pred_top.addWidget(card)
@@ -1837,7 +1785,6 @@ if _QT:
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_pred.fig, "vop_curves"), "small"))
             cl.addLayout(row)
             self.cv_pred = Canvas((10, 3.6))
-            self.cv_pred.setToolTip("띠 = 모델 불확도 ±1σ")
             cl.addWidget(self.cv_pred, 1)
             lay.addWidget(card, 1)
 
@@ -1935,7 +1882,7 @@ if _QT:
 
         def _draw_pred(self, z_t: float) -> None:
             import numpy as np
-            from core.studio_engine import axis_label, status_text
+            from core.studio_engine import status_text
             vlo, vhi = self.engine.vop_bounds()
             cond = self.cond()
             cr = self._draw_corners(cond, z_t)
@@ -1951,16 +1898,7 @@ if _QT:
                 k["val"].setText(status_text(r["vmin"], r["censored"], vlo, vhi))
                 k["val"].setObjectName("kpibad" if fail else "kpi")
                 _repolish(k["val"])
-                if r["censored"] or fail:
-                    sub = ""                       # 값 자체가 ≤ 하한 / > 상한
-                else:
-                    lo = r["vmin_lo"] if np.isfinite(r["vmin_lo"]) else vlo
-                    hi = r["vmin_hi"]
-                    sub = f"±1σ  {lo:.3f} ~ " + (f"{hi:.3f}" if np.isfinite(hi) else f">{vhi:g}")
-                k["sub"].setText("  ".join(x for x in (f"<b>{pts[n][0]}</b>" if worst else "", sub) if x))
-                bad = self.engine.out_of_range(s, pts[n][1])
-                _badge(k["badge"], "warn", "외삽" if bad else "")
-                k["badge"].setToolTip("학습 범위 밖: " + ", ".join(axis_label(a) for a in bad) if bad else "")
+                k["sub"].setText(f"<b>{pts[n][0]}</b>" if worst else "")
                 eff[n] = vlo if r["censored"] else r["vmin"]
             self.last["pred"] = {"cond": dict(cond), "z": z_t, "basis": "Worst corner" if worst else "TT",
                                  "pts": pts, "res": res, "corner": cr, "improve": self.improve}
@@ -1987,11 +1925,8 @@ if _QT:
                     lab += f"  (+NBL {_fmt(nbl, 2)} %)"
                 v = r["vop"]
                 axs[0].plot(v, r["mu"], color=c, lw=2, label=lab)
-                axs[0].fill_between(v, r["mu"] - r["mu_sd"], r["mu"] + r["mu_sd"], color=c, alpha=0.15, lw=0)
                 axs[1].plot(v, r["sigma"], color=c, lw=2, label=lab)
-                axs[1].fill_between(v, r["sigma"] - r["sigma_sd"], r["sigma"] + r["sigma_sd"], color=c, alpha=0.15, lw=0)
                 axs[2].plot(v, r["z"], color=c, lw=2, label=lab)
-                axs[2].fill_between(v, r["z_pes"], r["z_opt"], color=c, alpha=0.15, lw=0)
                 tv = np.array(self.engine.slots[n].vops)
                 for ax, key in ((axs[0], "mu"), (axs[1], "sigma"), (axs[2], "z")):
                     ax.plot(tv, np.interp(tv, v, r[key]), "o", ms=4, mfc="white", mec=c, mew=1.5)
@@ -2151,7 +2086,7 @@ if _QT:
             row.addStretch(1)
             row.addWidget(_btn("CSV 내보내기", self.save_map, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_map.fig, "map"), "small"))
-            # 둘째 줄: 그릴 범위 (학습 범위 밖도 가능 = 외삽), 절대 Vt 표시
+            # 둘째 줄: 그릴 범위 (학습 범위 밖도 가능), 절대 Vt 표시
             row2 = QW.QHBoxLayout()
             row2.setSpacing(6)
             card.layout().addLayout(row2)
@@ -2161,7 +2096,7 @@ if _QT:
                 for e in (lo_e, hi_e):
                     e.setAlignment(Qt.AlignmentFlag.AlignRight)
                     e.setFixedWidth(64)
-                    e.setToolTip("TT 대비 shift. 학습 범위 밖은 외삽")
+                    e.setToolTip("TT 대비 shift")
                     e.returnPressed.connect(self.run_map)
                     e.textEdited.connect(lambda *_: self._mark_map_stale())
                 row2.addWidget(_lab(f"{key.upper()} 범위"))
@@ -2295,7 +2230,6 @@ if _QT:
         def _redraw_map(self) -> None:
             import numpy as np
             from matplotlib.lines import Line2D
-            from matplotlib.patches import Rectangle
             from core.studio_engine import axis_label, axis_title, extended_vmin
             if "map" not in self.last:
                 return
@@ -2391,16 +2325,6 @@ if _QT:
                     self.mp_result.setVisible(False)       # 그림 위 설명 없음 (요약 수치는 CSV 에)
                 self.last["map_stats"] = {"area_ok": float(frac), "slope_med": float(np.median(gm[near])) if near.any()
                                           else float("nan")}
-            # 학습 범위 밖 (외삽) 은 같은 방식으로 계산해 그리고, 경계만 가는 점선으로
-            (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
-            if xs[0] < txl - 1e-9 or xs[-1] > txh + 1e-9 or ys[0] < tyl - 1e-9 or ys[-1] > tyh + 1e-9:
-                X0, X1, Y0, Y1 = xs[0] + ox, xs[-1] + ox, ys[0] + oy, ys[-1] + oy
-                a0, a1 = max(txl + ox, X0), min(txh + ox, X1)
-                b0, b1 = max(tyl + oy, Y0), min(tyh + oy, Y1)
-                ax.add_patch(Rectangle((a0, b0), a1 - a0, b1 - b0, fill=False, ec=C["muted"], lw=1.0,
-                                       ls=(0, (3, 3)), zorder=3))
-                handles.append(Line2D([], [], color=C["muted"], lw=1.0, ls=(0, (3, 3)),
-                                      label="학습 범위 (밖 = 외삽)"))
             self.mp_box.setEnabled(cr is not None)
             if cr is not None and self.mp_box.isChecked():
                 handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp, ox, oy, grid=(xs, ys, V),
@@ -2690,26 +2614,13 @@ if _QT:
             ax.grid(False)
             for s in ax.spines.values():
                 s.set_visible(False)
-            vlo_, vhi_ = self.engine.vop_bounds()
             if self.as_vals.isChecked() and P.size <= 1200:
                 fs = 7 if P.size <= 600 else 5.5
                 for i, w in enumerate(ws):
                     for j, x in enumerate(ns):
                         v = V[i, j]
-                        out = np.isfinite(v) and not (vlo_ - 1e-9 <= v <= vhi_ + 1e-9)
                         ax.text(x, w, f"{v * 1e3:.0f}" if np.isfinite(v) else "×", ha="center", va="center",
-                                fontsize=fs, color=C["text"] if (Rl[i, j] and P[i, j]) else "white",
-                                alpha=0.6 if out else 1.0,
-                                fontstyle="italic" if out else "normal")
-            # WLUD 학습 범위 밖 (외삽) 은 경계선만 점선으로
-            wlo, whi = self.engine.axis_range("wl_ratio")
-            if ws[-1] < wlo - 0.005:
-                ax.axhline(wlo - 0.005, color="#F5B400", lw=1.4, ls=(0, (4, 3)))
-            # CPL 은 학습 축: 학습 상한 밖 (외삽) 경계를 세로 점선으로 (NBL 은 계산식이라 없음)
-            xhi = self.engine.axis_range(xa)[1] if xa != "nbl" else None
-            x_ext = xhi is not None and ns[-1] > xhi + 0.5
-            if x_ext:
-                ax.axvline(xhi, color="#F5B400", lw=1.4, ls=(0, (4, 3)))
+                                fontsize=fs, color=C["text"] if (Rl[i, j] and P[i, j]) else "white")
             # 현재 조건
             cw, cn_ = cond.get("wl_ratio", 1.0), cond.get(xa, 0.0)
             if ws[-1] - 0.005 <= cw <= 1.005 and -0.5 <= cn_ <= ns[-1] + 0.5:
@@ -2725,15 +2636,7 @@ if _QT:
             else:
                 handles = [Patch(fc=self.ASSIST_PASS, ec="white", label=f"pass  (Vmin ≤ {tgt:.3f} V)"),
                            Patch(fc=self.ASSIST_FAIL, ec="white", label="fail")]
-            if ws[-1] < wlo - 0.005:
-                handles.append(Line2D([], [], color="#F5B400", lw=1.4, ls=(0, (4, 3)),
-                                      label=f"WLUD 학습 하한 {wlo:.2f} (아래 = 외삽)"))
-            if x_ext:
-                handles.append(Line2D([], [], color="#F5B400", lw=1.4, ls=(0, (4, 3)),
-                                      label=f"{xname} 학습 상한 {xhi:.1f} % (오른쪽 = 외삽)"))
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0, label="현재 조건"))
-            if self.as_vals.isChecked():
-                handles.append(Line2D([], [], lw=0, label=f"흐린 숫자 = Vop {vlo_:g}~{vhi_:g} V 밖 추정"))
             lax.legend(handles=handles, loc="upper left", frameon=True, facecolor="white", framealpha=0.95,
                        edgecolor=C["border"], borderaxespad=0.0)
             # 요약: pass 셀 수, assist 없음(1.00, 0 %) 결과, WLUD 별 최소 NBL
@@ -2820,7 +2723,6 @@ if _QT:
             self.margin_table.setSelectionMode(QW.QAbstractItemView.SelectionMode.NoSelection)
             side.addWidget(self.margin_table, 1)
             self.margin_head.setToolTip("한 축만 움직일 때 Vmin (Read / Write 중 높은 값) 이 목표에 닿기까지 남은 양")
-            side.addWidget(_lab("* 외삽", "subtle"))
             split.addLayout(side, 2)
             cl.addLayout(split, 1)
             lay.addWidget(card, 1)
@@ -2924,14 +2826,14 @@ if _QT:
                 u = axis_unit(a)
                 nd = 1 if u in ("mV", "%") else 3
 
-                def txt(v, ext):
+                def txt(v):
                     if not np.isfinite(v):
                         return "> 범위"
                     if v == 0.0:
                         return "fail (현재)"
-                    return f"{v:.{nd}f}{' ' + u if u else ''}" + (" *" if ext else "")
+                    return f"{v:.{nd}f}{' ' + u if u else ''}"
                 who = {d["dn_by"], d["up_by"]} - {""}
-                vals = [axis_label(a), _fmt(d["now"], nd), txt(d["dn"], d["dn_ext"]), txt(d["up"], d["up_ext"]),
+                vals = [axis_label(a), _fmt(d["now"], nd), txt(d["dn"]), txt(d["up"]),
                         ", ".join(self.engine.slots[w].mode for w in sorted(who) if w in self.engine.slots)]
                 for c, v in enumerate(vals):
                     it = QW.QTableWidgetItem(v)
@@ -2991,8 +2893,8 @@ if _QT:
             df, missing = out
             self.last["batch"] = (path, df)
             t = self.bt_table
-            cols = list(df.columns)
-            show = df.head(1000)
+            show = df.head(1000).drop(columns=["extrapolated_axes"], errors="ignore")   # 저장 CSV 에는 남는다
+            cols = list(show.columns)
             t.clear()
             t.setColumnCount(len(cols))
             t.setRowCount(len(show))
@@ -3005,8 +2907,6 @@ if _QT:
                     it.setTextAlignment(int(al | Qt.AlignmentFlag.AlignVCenter))
                     if cols[j] == "status" and str(v).endswith("fail"):
                         it.setForeground(QtGui.QColor(C["bad"]))
-                    if cols[j] == "extrapolated_axes" and v:
-                        it.setForeground(QtGui.QColor(C["warn"]))
                     t.setItem(i, j, it)
             t.resizeColumnsToContents()
             n_fail = int(df["status"].str.endswith("fail").sum()) if "status" in df else 0

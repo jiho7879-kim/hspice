@@ -410,7 +410,7 @@ def panel_ok(win) -> None:
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
     left = Qt.MouseButton.LeftButton
-    pg, pd, _w = win.pair_rows["cn"]
+    pg, pd = win.pair_rows["cn"]
     pu, ed = win.rows["pu"], win.cell_editor
     QTest.mouseClick(pu, left, pos=QPoint(5, 40))
     assert ed.cell is pu and ed.title.text() == "PU Vt shift" and pu.property("sel") == "true"
@@ -423,17 +423,11 @@ def panel_ok(win) -> None:
     QTest.keyClick(ed.edit, Qt.Key.Key_Up)     # 1 mV step
     assert win.values["pu"] == -19
     QTest.mouseClick(ed.track, left, pos=QPoint(ed.track.width() - 1, 14))
-    assert abs(win.values["pu"] - pu.hi) < 0.1 and not pu.bad
+    assert abs(win.values["pu"] - pu.hi) < 0.1
     pu.set_value(pu.hi + 10)
-    assert pu.bad and ed.mid.text() == "외삽"
+    assert win.values["pu"] > win.engine.axis_range("pu")[1]   # 범위 밖 값도 그대로 입력된다
     QTest.mouseClick(ed.btn, left)
     assert win.values["pu"] == 0 and not pu.is_changed
-    pg.set_value(40)                           # 각각은 범위 안, PG−PD 만 밖 → 두 칸 모두 외삽
-    pd.set_value(-40)
-    assert pg.bad and pd.bad
-    pd.reset()
-    pg.reset()
-    assert not pg.bad and not pd.bad
     win.rows["wl_ratio"].set_value(0.95)
     win.apply_conditions()
     assert win.pending_label.text() == "변경 1개", win.pending_label.text()
@@ -443,7 +437,7 @@ def panel_ok(win) -> None:
     f.toggle()
     assert not f.body.isHidden() and "z " in f.summary.text()
     f.toggle()
-    print("  공정 변수 표 (선택 / 입력 / step / 슬라이더 / 되돌리기 / 외삽) OK")
+    print("  공정 변수 표 (선택 / 입력 / step / 슬라이더 / 되돌리기) OK")
 
 
 def gui_smoke(found) -> None:
@@ -472,7 +466,7 @@ def gui_smoke(found) -> None:
     before = win.kpi["read_all"]["val"].text()
     # NFET 계열은 PG / PD 따로만 입력 (공통 + skew 입력 없음)
     assert "cn" in win.pair_rows and "cn" not in win.rows and "sk" not in win.rows
-    pg, pd, warn = win.pair_rows["cn"]
+    pg, pd = win.pair_rows["cn"]
     pg.set_value(50)                          # 슬라이더만 움직이면 계산하지 않는다
     pd.set_value(50)
     for _ in range(30):
@@ -494,13 +488,14 @@ def gui_smoke(found) -> None:
     assert win.pred_top.direction() == D.TopToBottom
     win.resize(1440, 900)
     win.refresh()
-    # PG / PD 입력: cn = (PG+PD)/2, sk = (PG-PD)/2, skew 범위 밖이면 경고
+    # PG / PD 입력: cn = (PG+PD)/2, sk = (PG-PD)/2
     pg.set_value(20)
     pd.set_value(-10)
     assert abs(win.values["cn"] - 5) < 1e-9 and abs(win.values["sk"] - 15) < 1e-9, win.values
-    assert "외삽" not in warn.text()
-    pd.set_value(-30)                          # PG-PD = 50 > 2 × sk 범위(약 40)
-    assert "외삽" in warn.text(), warn.text()
+    pd.set_value(-30)                          # skew 학습 범위 밖: 값만 들어가고 화면에 외삽·±1σ 표시는 없다
+    win.apply_conditions()
+    texts = [w.text() for w in win.findChildren(QtWidgets.QLabel)]
+    assert not [t for t in texts if "외삽" in t or "1σ" in t], texts
     win.reset_values()
     assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
     panel_ok(win)

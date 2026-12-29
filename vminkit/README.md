@@ -254,20 +254,20 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
   코드를 고칠 필요가 없다. 설정으로 열면 mode 마다 `_all`(전체 데이터 모델)을 기본으로 고른다.
 - 왼쪽: 수율 목표(array Mb + yield → z, 또는 z 직접 입력)와 공정 변수 표 (행 = Vt shift / Local / Mobility, 열 = PU / PG / PD).
   칸을 누르면 바로 입력할 수 있고, 표 아래에 그 칸의 슬라이더와 −/+ 가 나온다. ↑/↓ 와 −/+ 는 1 mV (또는 0.01, 1 %) step.
-  막대는 기준값 눈금에서 현재 값까지 칠한다. 바뀐 칸 = 파랑, 외삽 = 주황, 되돌리기 = 화살표 또는 슬라이더 더블클릭.
+  막대는 기준값 눈금에서 현재 값까지 칠한다. 바뀐 칸 = 파랑, 되돌리기 = 화살표 또는 슬라이더 더블클릭.
   수율 목표와 Global corner 는 제목 줄을 누르면 펼쳐진다. 조건 저장 / 열기 / 복사는 [계산] 위. 슬라이더 끝 = 학습 데이터 범위,
-  범위 밖 값은 입력은 되지만 "외삽"으로 표시된다. 축은 화면에서 이름으로 보인다 (cn = NFET Vt shift,
+  범위 밖 값도 입력할 수 있다 (화면에 외삽 표시는 없음, CSV `비고` 열에만 남는다). 축은 화면에서 이름으로 보인다 (cn = NFET Vt shift,
   pu = PFET Vt shift, sk = PD,PG skew, lpu / l_com / l_sk = PFET / NFET Local variation, PD,PG Local skew,
   mpu / m_com / m_sk = PFET / NFET Mobility, PD,PG Mobility skew). 일괄 예측 CSV 열 이름은 원래 키 그대로.
 - NFET 입력은 PG / PD 따로만 (공통 + skew 입력 없음). PG, PD 를 넣으면 모델에는
   cn = (PG+PD)/2, sk = (PG−PD)/2 로 바꿔 넣는다 (local, mobility 도 같은 식, 덱 정의 PG = 공통 + skew, PD = 공통 − skew).
-  PG−PD 차이가 skew 학습 범위의 2배(예: 40 mV)를 넘으면 외삽 경고. sweep / Contour 축은 모델 축(cn, sk) 그대로.
+  sweep / Contour 축은 모델 축(cn, sk) 그대로.
 - 값을 바꿔도 바로 계산하지 않는다. 왼쪽 아래 [계산] (Ctrl+Enter) 을 눌러야 모든 탭에 반영된다
   (바뀐 뒤 아직 계산 안 했으면 버튼이 주황색, 이전 Vmin 값은 흐리게).
 - Assist
   - WLUD (read assist) = 모델 입력축 `wl_ratio` (VWL / VDD). read·write 둘 다에 학습된 대로 반영된다.
   - NBL (write assist, %) = 학습 데이터에 없는 가상 축. write 의 z = (μ + Vop × NBL%) / σ, read 에는 영향 없음.
-    단순 계산이라 학습 범위 / 외삽 표시가 없다 (슬라이더 폭 0~20 % 는 조작용).
+    단순 계산이라 학습 범위가 없다 (슬라이더 폭 0~20 % 는 조작용).
   - CPL (write assist, %) = 모델 입력축 `cpl` (VDDA = Vop x (1 − CPL)). write 모델에만 학습된 대로 반영.
     read 모델은 학습 데이터가 cpl = 0 하나뿐이라 (학습값 하나로 고정된 축) 항상 0 으로 넣고 영향 없음으로 본다.
     두 축 모두 sweep / Contour 축으로 고를 수 있다.
@@ -290,7 +290,7 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
 - 속도: 여러 조건 Vmin 은 GP 를 Vop 9 점에서만 계산하고 Vop 방향 cubic spline 으로 5 mV 격자에 펴서 찾고
   (차이 < 0.5 mV), GP 평균은 행렬곱 + 여러 스레드로 계산한다. 8500행 모델에서 Contour 25×25 가 모델당 약 0.7 s.
 - 탭
-  - 현재 조건 Vmin: 조건 한 점의 모드별 Vmin(모델 불확도 ±1σ), 칩 Vmin(= 모드 중 가장 높은 값),
+  - 현재 조건 Vmin: 조건 한 점의 모드별 Vmin, 칩 Vmin(= 모드 중 가장 높은 값),
     corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).
     위 한 줄에 Vmin 값(왼쪽)과 corner 표(오른쪽), 나머지 높이는 모두 Vop 곡선. 창 폭이 1360 px 보다 좁으면 위아래로 놓인다.
   - 단일축: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
@@ -301,7 +301,7 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
     map 은 기준(TT / Worst)과 상관없이 각 점 자체의 Vmin 이다. corner box 숫자(그 corner Vtsat 으로 구한
     cn, pu 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의 색과 같다 (자동 테스트로 5 mV 안 확인).
     Contour 에는 기준(TT / Worst) 선택이 없다. corners.json 이 있으면 [Global corner box 표시] 로 box 만 켜고 끈다.
-    색은 Vop 범위(예: 0.4~0.8 V) 고정, 넘는 곳은 조금 더 진한 색. 학습 범위 밖도 외삽값으로 채우고 점선 box 로만 표시.
+    색은 Vop 범위(예: 0.4~0.8 V) 고정, 넘는 곳은 조금 더 진한 색. 학습 범위 밖도 외삽값으로 채운다 (경계 표시 없음).
     학습 범위 밖 칸만 그림에서 살짝 smoothing (평면 추세 유지, 범위 안 격자값·corner 숫자·CSV 값은 그대로).
     그릴 때만 범위 밖 값을 경계 ±50 mV 로 누르고, 추정 못 한 점은 이웃 값으로 메운 뒤 4배 격자로 bicubic 보간한다
     (계산값·면적·box 숫자는 그대로). 결과 줄에 목표선 근처 실제 기울기 |∇Vmin| (mV/mV) 를 보여 준다.
@@ -310,7 +310,7 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
     corners.json 에 TT Vtsat(vtsat_mV) 이 있으면 cn / pu 축을 절대값으로 그린다
     (NFET = (PG+PD)/2 + cn, PFET = |PU| + pu, [Vt 절대값으로 표시] 로 끔).
   - 민감도: Tornado (한 축만 학습 범위 또는 Global corner 범위 양 끝으로 옮겼을 때 ΔVmin, 큰 순) +
-    Margin 표 (Vmin(Read / Write max) 이 목표 Vmin 에 닿기까지 축마다 − / + 방향으로 남은 여유, 작은 순. * = 외삽).
+    Margin 표 (Vmin(Read / Write max) 이 목표 Vmin 에 닿기까지 축마다 − / + 방향으로 남은 여유, 작은 순).
   - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
 - Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.
   가장 낮은 Vop 에서 이미 목표 z 를 넘으면 `≤ 0.40 V`, 가장 높은 Vop 에서도 못 넘으면 `> 0.80 V` 로 표시한다.
