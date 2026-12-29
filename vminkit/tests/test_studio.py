@@ -509,9 +509,12 @@ def map_passfail_ok(win) -> None:
         assert f"≤ {float(tgt):.3f} V" in ax.get_title(loc="left") and not fig.axes[1].axison
         P = np.nan_to_num(V, nan=9.0) <= float(tgt)
         t = float(tgt)
-        cs = next(c for c in ax.collections if getattr(c, "filled", False))
-        assert np.allclose(cs.get_facecolor()[0][:3], 1.0) and np.allclose(cs.get_facecolor()[1][:3], to_rgb(win.MAP_FAIL))
-        fail = cs.get_paths()[1]
+        # 칠한 영역 (색, path). matplotlib 3.8 부터는 contourf 가 collection 하나, 3.7 (Python 3.8) 은 단계마다 하나
+        areas = [(c.get_facecolor()[min(k, len(c.get_facecolor()) - 1)][:3], p)
+                 for c in ax.collections if len(c.get_facecolor()) for k, p in enumerate(c.get_paths())]
+        fails = [p for col, p in areas if np.allclose(col, to_rgb(win.MAP_FAIL))]
+        assert fails and (len(fails) < len(areas) or not P.any()), (tgt, len(fails), len(areas), int(P.sum()))
+        assert all(np.allclose(col, 1.0) or np.allclose(col, to_rgb(win.MAP_FAIL)) for col, _p in areas)
         ox = ax.get_xlim()[0] - xs[0]
         oy = ax.get_ylim()[0] - ys[0]
         n = 0
@@ -520,7 +523,7 @@ def map_passfail_ok(win) -> None:
                 # 경계 바로 옆과 추정 못 한 점의 이웃은 그림 보간 / smoothing 이 섞인다
                 if abs(np.nan_to_num(V[i, j], nan=9.0) - t) < 0.02 or (i <= 2 and j <= 4):
                     continue
-                assert fail.contains_point((xs[j] + ox, ys[i] + oy)) == (not P[i, j]), (tgt, i, j, V[i, j])
+                assert any(p.contains_point((xs[j] + ox, ys[i] + oy)) for p in fails) == (not P[i, j]), (tgt, i, j, V[i, j])
                 n += 1
         assert n > 100, n
     win.mp_target.setText("")
