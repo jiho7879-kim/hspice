@@ -117,7 +117,7 @@ def main():
 
         # 3) 두 cell 한번에 (덱 → 제출 → 결과 → 학습 → 보정)
         left = answer("y", "1", "60", "1", "60")
-        start.m_all(c, cfgs[c])
+        start.m_all(start.load_all(c))
         for cell in ("HD", "HC"):
             w = me / "work" / "8nm" / cell / "LPP_v1.9"
             for f in ("02_train/read/model.pkl", "02_train/write/model.pkl", "00c_corners/corners.json",
@@ -178,14 +178,14 @@ def main():
         assert {e.pdk for e in es} == {"LPP_v1.9"}
         shutil.rmtree(shared / "models/8nm/HD/LPP_v1.10")
         e = library.scan(library.shared_models())[0]
-        assert (e.node, e.cell, e.pdk, e.latest, e.modes()) == ("8nm", "HD", "LPP_v1.9", True, ["read", "write"])
+        assert (e.node, e.cell, e.pdk, e.latest, e.modes()) == ("8nm", "HD", "LPP_v1.9", True, ["read_all", "write_all"])
         assert not list(e.dir.rglob("*.in"))
         from core.corner_correction import find_correction, fitted_on, load_correction
-        m = e.models[0]
+        m = next(p for p in e.models if p.parent.name == "read_all")
         info = load_correction(find_correction(m, "read")).info
-        assert fitted_on(info, m) and not fitted_on(info, e.models[1])
-        assert fitted_on({"model": "/gone/02_train/read/model.pkl"}, m)
-        assert not fitted_on({"model": "/gone/02_train/read_all/model.pkl"}, m)
+        assert fitted_on(info, m) and not any(fitted_on(info, p) for p in e.models if p != m)
+        assert fitted_on({"model": "/gone/02_train/read_all/model.pkl"}, m)
+        assert not fitted_on({"model": "/gone/02_train/read/model.pkl"}, m)
         mine = library.scan(me)
         assert [(x.cell, x.pdk) for x in mine] == [("HC", "LPP_v1.9"), ("HD", "LPP_v1.9")]
         assert nc.natural("LPP_v1.10") > nc.natural("LPP_v1.9")
