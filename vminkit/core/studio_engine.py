@@ -884,78 +884,106 @@ class Engine:
                 out[nm] = self.vmin_batch(self.slots[nm], conds, ax, z_target, progress=pr)
         return out
 
-    def sensitivity(self, cond: Dict[str, float], z_target: float,
-                    swing: Optional[Dict[str, Tuple[float, float]]] = None) -> Dict[str, Dict[str, Tuple[float, float, float]]]:
-        """Tornado: 축마다 swing (하한, 상한) 값으로 옮겼을 때 Vmin: {model: {axis: (base, at_lo, at_hi)}}.
-        swing 을 안 주면 학습 범위 하한 / 상한. swing 에 없는 축은 뺀다."""
-        ax = list(cond.keys())
-        base = np.array([cond[a] for a in ax], float)
-        rows = [base]
-        keys: List[Tuple[str, int]] = []
-        for a in ax:
-            if (swing is not None and a not in swing) or a == blocked_assist(cond):
+    def solo_axes(self, cond: Dict[str, float]) -> List[Dict[str, Any]]:
+        """단독으로 움직일 항목: PU / PG / PD 별 + 나머지 축. → [{"name", "unit", "move": {축: 계수}, "now"}].
+        PG 만 d 만큼 = (공통 + d/2, skew + d/2), PD 만 d 만큼 = (공통 + d/2, skew - d/2).
+        어느 모델에도 영향이 없는 항목과 못 쓰는 write assist 는 뺀다."""
+        names: List[Tuple[str, Dict[str, float], str]] = []
+        shown = set()
+
+        def movable(a: str) -> bool:
+            lo, hi = self.axis_range(a)
+            return a in cond and hi - lo > 1e-9
+
+        for pu, (com, sk, what, _u) in zip(("pu", "lpu", "mpu"), PGPD_PAIRS):
+            if pu in cond:
+                names.append((f"PU {what}", {pu: 1.0}, pu))
+                shown.add(pu)
+            if movable(com) and movable(sk):
+                names += [(f"PG {what}", {com: 0.5, sk: 0.5}, com), (f"PD {what}", {com: 0.5, sk: -0.5}, com)]
+                shown.update((com, sk))
+        names += [(axis_label(a).split("  ")[0], {a: 1.0}, a) for a in cond if a not in shown]
+        off = blocked_assist(cond)
+        out = []
+        for name, move, a0 in names:
+            if off in move or not any(self.applies(s, a) for s in self.slots.values() for a in move):
                 continue
-            lo, hi = swing[a] if swing is not None else self.axis_range(a)
-            for side, v in ((0, lo), (1, hi)):
-                r = base.copy()
-                r[ax.index(a)] = v
-                rows.append(r)
-                keys.append((a, side))
-        conds = np.array(rows)
-        out: Dict[str, Dict[str, Tuple[float, float, float]]] = {}
-        for nm, s in self.slots.items():
-            res = self.vmin_batch(s, conds, ax, z_target, vops=self.vop_grid())
-            v = _effective(res, self.vop_bounds())
-            d: Dict[str, List[float]] = {}
-            for (a, side), val in zip(keys, v[1:]):
-                d.setdefault(a, [float(v[0]), math.nan, math.nan])[1 + side] = float(val)
-            out[nm] = {a: (t[0], t[1], t[2]) for a, t in d.items() if self.applies(s, a)}
+            # 계수 0.5 두 개 (공통, skew) → PG / PD 값 = 공통 ± skew
+            now = sum(cond[a] * (k if len(move) == 1 else math.copysign(1.0, k)) for a, k in move.items())
+            out.append({"name": name, "unit": axis_unit(a0), "axis": a0, "move": move, "now": float(now)})
         return out
 
-    def margin(self, cond: Dict[str, float], z_target: float, vmin_target: float, n: int = 161,
-               widen: float = 0.5) -> Dict[str, Dict[str, Any]]:
-        """축마다 한 축만 움직여 Vmin(모드 중 큰 값)이 목표 Vmin 에 닿을 때까지 남은 여유.
-        탐색 범위 = 학습 범위를 양쪽으로 widen 배 넓힌 곳 (넓힌 부분은 외삽).
-        → {axis: {"now", "vmin_now", "dn", "up", "dn_ext", "up_ext", "dn_by", "up_by"}}
-        dn / up: 현재값에서 아래 / 위로 몇 (축 단위) 움직이면 목표 Vmin 에 닿는지. 범위 안에서 안 닿으면 NaN,
-        이미 넘으면 0. *_ext: 닿는 점이 학습 범위 밖. *_by: 그때 Vmin 을 결정한 모델."""
+    def required_change(self, cond: Dict[str, float], z_target: float, vmin_target: float,
+                        by_mode: Optional[Dict[str, Dict[str, Any]]] = None, improve_pct: float = 0.0, n: int = 61,
+                        progress: Optional[Callable[[float], None]] = None) -> Dict[str, Any]:
+        """한 항목만 움직여 Vmin (모델 중 큰 값) 이 목표 Vmin 이하가 되는 구간. 학습 범위 안만 본다.
+        by_mode 를 주면 worst corner 기준.
+        → {"vmin": 현재 Vmin, "by": 현재 Vmin 을 정한 모델, "ok": 통과 여부, "rows": [...]}
+        row = solo_axes 항목 + {"lo", "hi": 움직일 수 있는 변화량, "zones": 목표 만족 구간 [(d0, d1), ...],
+          "need": 미달일 때 목표에 닿는 가장 작은 변화량 (못 닿으면 None),
+          "dn", "up": 통과일 때 아래 / 위로 버틸 수 있는 변화량 (범위 끝까지 통과면 None),
+          "best": 단독으로 얻는 가장 낮은 Vmin, "best_at": 그때 변화량,
+          "step", "slope": step 만큼 움직였을 때 Vmin 변화 (V)}. 변화량은 모두 현재값 기준."""
         ax = list(cond.keys())
         base = np.array([cond[a] for a in ax], float)
         vb = self.vop_bounds()
-        names = list(self.slots)
-        out: Dict[str, Dict[str, Any]] = {}
-        for a in ax:
-            if a == blocked_assist(cond) or not any(self.applies(s, a) for s in self.slots.values()):
-                continue
-            lo, hi = self.axis_range(a)
-            w = (hi - lo) * widen
-            xs = np.union1d(np.linspace(lo - w, hi + w, n), [cond[a]])
-            conds = np.tile(base, (len(xs), 1))
-            conds[:, ax.index(a)] = xs
-            V = np.vstack([extended_vmin(self.vmin_batch(self.slots[m], conds, ax, z_target), vb) for m in names])
-            Vi = np.where(np.isnan(V), np.inf, V)
-            chip = Vi.max(axis=0)
-            by = Vi.argmax(axis=0)
-            i0 = int(np.searchsorted(xs, cond[a]))
-            d: Dict[str, Any] = {"now": float(cond[a]), "vmin_now": float(chip[i0]) if np.isfinite(chip[i0]) else math.nan}
-            for side, idx in (("up", range(i0 + 1, len(xs))), ("dn", range(i0 - 1, -1, -1))):
-                dist, who, ext = math.nan, "", False
-                if chip[i0] >= vmin_target:
-                    dist, who = 0.0, names[by[i0]]
-                else:
-                    prev = i0
-                    for j in idx:
-                        if chip[j] >= vmin_target:
-                            v0, v1 = chip[prev], chip[j]
-                            f = 1.0 if not np.isfinite(v1) else (vmin_target - v0) / max(v1 - v0, 1e-12)
-                            xc = xs[prev] + f * (xs[j] - xs[prev])
-                            dist, who = abs(xc - cond[a]), names[by[j]]
-                            ext = not (lo - 1e-9 <= xc <= hi + 1e-9)
-                            break
-                        prev = j
-                d[side], d[side + "_by"], d[side + "_ext"] = dist, who, ext
-            out[a] = d
-        return out
+        rows = self.solo_axes(cond)
+        grids: List[np.ndarray] = []
+        conds = [base[None, :]]
+        for r in rows:
+            lo, hi = -math.inf, math.inf
+            for a, k in r["move"].items():
+                e = sorted((v - cond[a]) / k for v in self.axis_range(a))
+                lo, hi = max(lo, e[0]), min(hi, e[1])
+            lo, hi = min(lo, 0.0), max(hi, 0.0)             # 현재값이 학습 범위 밖이어도 현재값은 포함
+            st = {"mV": 10.0, "%": 1.0}.get(r["unit"], 0.1 * abs(r["now"]) or 0.1)
+            if r["axis"] == "wl_ratio":
+                st = -0.01
+            if not lo <= st <= hi and lo <= -st <= hi:
+                st = -st
+            d = np.union1d(np.linspace(lo, hi, n), [0.0, min(max(st, lo), hi)])
+            r.update(lo=lo, hi=hi, step=min(max(st, lo), hi))
+            X = np.tile(base, (len(d), 1))
+            for a, k in r["move"].items():
+                X[:, ax.index(a)] += k * d
+            grids.append(d)
+            conds.append(X)
+        C = np.vstack(conds)
+        V = []
+        for i, s in enumerate(self.slots.values()):
+            pr = (lambda f, i=i: progress((i + f) / len(self.slots))) if progress else None
+            res = self.worst_batch(s, C, ax, z_target, by_mode, improve_pct, progress=pr)[0] if by_mode else \
+                self.vmin_batch(s, C, ax, z_target, progress=pr)
+            V.append(extended_vmin(res, vb))
+        Vi = np.where(np.isnan(V), np.inf, V)
+        chip = Vi.max(axis=0)
+        v0 = float(chip[0])
+        ok0 = v0 <= vmin_target
+        i = 1
+        for r, d in zip(rows, grids):
+            v = chip[i:i + len(d)]
+            i += len(d)
+            zones: List[List[float]] = []
+            for j, x in enumerate(d):
+                if v[j] > vmin_target:
+                    continue
+                if j == 0 or v[j - 1] > vmin_target:
+                    zones.append([_cross(d, v, j, j - 1, vmin_target) if j else float(x), float(x)])
+                zones[-1][1] = _cross(d, v, j, j + 1, vmin_target) \
+                    if j + 1 < len(d) and v[j + 1] > vmin_target else float(x)
+            need = dn = up = None
+            if ok0:
+                z0 = next(z for z in zones if z[0] <= 0.0 <= z[1])
+                dn = z0[0] if z0[0] > d[0] else None
+                up = z0[1] if z0[1] < d[-1] else None
+            elif zones:
+                need = min((e for z in zones for e in z), key=abs)
+            jb = int(np.argmin(v))
+            v1 = v[int(np.argmin(np.abs(d - r["step"])))]
+            r.update(zones=[tuple(z) for z in zones], need=need, dn=dn, up=up, best=float(v[jb]), best_at=float(d[jb]),
+                     slope=float(v1 - v0) if np.isfinite(v1) and np.isfinite(v0) else math.nan)
+        return {"vmin": v0, "by": list(self.slots)[int(Vi[:, 0].argmax())], "ok": ok0, "target": vmin_target,
+                "rows": rows}
 
     # -- Global corner --------------------------------------------------------------
     @staticmethod
@@ -1053,6 +1081,13 @@ def _extend_vmin(z: np.ndarray, z_target: float, vops: np.ndarray, vm: np.ndarra
 def extended_vmin(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:
     """Contour 용: Vop 범위 밖도 연장 추정한 Vmin (없으면 effective)."""
     return res.ext.copy() if res.ext is not None else _effective(res, vb)
+
+
+def _cross(d: np.ndarray, v: np.ndarray, i: int, j: int, target: float) -> float:
+    """통과점 i 와 미달점 j 사이에서 Vmin = target 인 위치 (미달점이 fail 이면 통과점)."""
+    if not np.isfinite(v[j]):
+        return float(d[i])
+    return float(d[i] + (target - v[i]) / (v[j] - v[i]) * (d[j] - d[i]))
 
 
 def effective_vmin(res: VminResult, vb: Tuple[float, float]) -> np.ndarray:

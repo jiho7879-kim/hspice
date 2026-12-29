@@ -144,20 +144,40 @@ def main() -> None:
         assert np.allclose(chip, np.fmax(rd, wr), equal_nan=False)
         assert crossings(np.array([0.0, 1.0]), np.array([0.0, 2.0]), 1.0) == [0.5]
 
-        # margin: cn 을 +up 만큼 옮기면 Vmin(max) 이 목표 Vmin 에 닿는다 (단일축 계산과 1 mV 안)
+        # 필요 변화량: 그만큼 옮긴 조건의 Vmin(max) 이 목표와 같아야 한다 (TT / worst corner, 미달 / 통과)
         from core.studio_engine import extended_vmin
-        tgt = 0.55
-        mg = eng.margin(cond, Z, tgt)
-        for side, sg in (("up", 1.0), ("dn", -1.0)):
-            d = mg["cn"][side]
-            assert np.isfinite(d) and d > 0, mg["cn"]
-            x = cond["cn"] + sg * d
-            r = eng.sweep(cond, "cn", np.array([x]), Z)
-            v = max(float(extended_vmin(rr, eng.vop_bounds())[0]) for rr in r.values())
-            assert abs(v - tgt) < 1e-3, (side, d, v)
-        tor = eng.sensitivity(cond, Z, {"cn": (cond["cn"] - 10, cond["cn"] + 10)})
-        assert all(list(d) == ["cn"] for d in tor.values())
-        print(f"  margin: cn  −{mg['cn']['dn']:.1f} / +{mg['cn']['up']:.1f} mV 에서 Vmin {tgt} V OK")
+        cs = {"*": {"corners": {"FSG": {"cn": -15.0, "pu": 15.0}, "SFG": {"cn": 15.0, "pu": -15.0}}}}
+
+        def chip_at(c, bm):
+            r = eng.sweep(c, "cn", np.array([c["cn"]]), Z, by_mode=bm)
+            return max(float(extended_vmin(rr, eng.vop_bounds())[0]) for rr in r.values())
+        for bm in (None, cs):
+            v0 = chip_at(cond, bm)
+            for tgt in (v0 - 0.01, v0 + 0.03):
+                rc = eng.required_change(cond, Z, tgt, bm)
+                assert abs(rc["vmin"] - v0) < 1e-9 and rc["ok"] == (tgt > v0)
+                hit = 0
+                for r in rc["rows"]:
+                    if rc["ok"]:
+                        assert r["need"] is None and any(a <= 0 <= b for a, b in r["zones"])
+                    else:
+                        assert r["dn"] is None and r["up"] is None and (r["need"] is None) == (r["best"] > tgt), r
+                    for d in (r["need"], r["dn"], r["up"]):
+                        if d is None:
+                            continue
+                        c = dict(cond)
+                        for a, k in r["move"].items():
+                            c[a] += k * d
+                            lo, hi = eng.axis_range(a)
+                            assert lo - 1e-6 <= c[a] <= hi + 1e-6, (r["name"], a)     # 학습 범위 안
+                        assert abs(chip_at(c, bm) - tgt) < 1e-3, (r["name"], d)
+                        hit += 1
+                assert hit > 0, (tgt, bm)
+        # PG 만 움직이면 PD 는 그대로
+        pg = next(r for r in eng.solo_axes(dict(cond, cn=4.0, sk=6.0)) if r["name"] == "PG Vt shift")
+        assert pg["now"] == 10.0 and pg["move"]["cn"] - pg["move"]["sk"] == 0
+        assert eng.required_change(cond, Z, 0.3)["rows"][0]["need"] is None      # 어떤 항목도 못 닿는 목표
+        print("  필요 변화량: 옮긴 조건의 Vmin = 목표 (TT / worst corner, 미달 / 통과) OK")
 
         # Contour 용 연장 Vmin: Vop 범위 안은 vmin 과 같고, 범위 밖도 (기울기가 양이면) 값이 있고 끊김 없이 이어진다
         ax0 = list(cond)
@@ -174,13 +194,6 @@ def main() -> None:
         pl = eng.plane(cond, "cn", np.linspace(-60, 60, 7), "pu", np.linspace(-60, 60, 5), Z)
         assert pl["read_all"].vmin.shape == (35,)
 
-        # 민감도: read 는 cn, write 는 pu 가 가장 큰 축이어야 한다
-        sens = eng.sensitivity(cond, Z)
-        for name, top in (("read_all", "cn"), ("write_all", "pu")):
-            d = sens[name]
-            mag = {a: max(abs(np.nan_to_num(v[1] - v[0])), abs(np.nan_to_num(v[2] - v[0]))) for a, v in d.items()}
-            assert max(mag, key=mag.get) == top, (name, mag)
-
         # 일괄 예측: 없는 축은 현재 값, 다른 열 유지, 범위 밖 표시
         df = pd.DataFrame({"name": ["a", "b", "c"], "cn": [0, 40, 200], "pu": [0, -20, 0]})
         out, missing = studio.batch_predict(eng, df, cond, Z)
@@ -191,12 +204,12 @@ def main() -> None:
         assert abs(out.loc[0, "vmin_read_all_V"] - r0) < 0.005
         assert set(out["binding"]) <= {"read_all", "write_all", ""}
 
-        # NBL / CPL 은 하나만: 민감도·margin 에서 못 쓰는 쪽은 빠지고, 일괄 예측은 동시 입력 행을 계산하지 않는다
+        # NBL / CPL 은 하나만: 민감도에서 못 쓰는 쪽은 빠지고, 일괄 예측은 동시 입력 행을 계산하지 않는다
         for on, off in (("nbl", "cpl"), ("cpl", "nbl")):
             cu = dict(cond, **{on: 5.0})
-            assert off not in eng.sensitivity(cu, Z)["write_all"] and on in eng.sensitivity(cu, Z)["write_all"]
-            assert off not in eng.margin(cu, Z, 0.6)
-        assert {"nbl", "cpl"} <= set(eng.sensitivity(cond, Z)["write_all"])
+            got = {r["axis"] for r in eng.solo_axes(cu)}
+            assert off not in got and on in got
+        assert {"nbl", "cpl"} <= {r["axis"] for r in eng.solo_axes(cond)}
         b2, _ = studio.batch_predict(eng, pd.DataFrame({"nbl": [5.0, 5.0, 0.0], "cpl": [0.0, 5.0, 5.0]}), cond, Z)
         assert list(b2["status"] == studio.BOTH_ASSIST) == [False, True, False] and np.isnan(b2.loc[1, "vmin_V"])
         b3, _ = studio.batch_predict(eng, pd.DataFrame({"nbl": [5.0, 0.0]}), dict(cond, cpl=5.0), Z)
@@ -212,7 +225,6 @@ def main() -> None:
                 assert np.allclose(r1["mu"] - r0["mu"], 0.10 * r0["vop"] * 1e3) and r1["vmin"] < r0["vmin"] - 0.01
             else:
                 assert np.allclose(r1["mu"], r0["mu"]) and r1["vmin"] == r0["vmin"]
-        assert "nbl" not in eng.sensitivity(cond, Z)["read_all"]
 
         # Global corner: 하나의 25°C 파일 (mode 키 없음) 을 read / write 둘 다 쓴다
         cdir = work / "00c_corners"
@@ -428,7 +440,14 @@ def eol_ok(win, wait) -> None:
     win.save_map()
     win._save_csv = save
     tm = read_tables(os.path.join(td, "vmin_contour.csv"))
-    assert any("T0 Vmin (Read / Write max) (V)" in t for t in tm.values())
+    g = next(v for k, v in tm.items() if k.startswith("격자"))
+    for c, t in (("", 0.55), ("T0 ", 0.5)):                          # pass = 그 시점의 목표로 판정
+        v = pd.to_numeric(g[f"{c}Vmin (Read / Write max) (V)"], errors="coerce").to_numpy()
+        far = np.abs(v - t) > 1e-3
+        assert ((v <= t) == g[f"{c}pass"].astype(str).eq("True").to_numpy())[far].all() and (v <= t).any(), c
+    win.mp_kind["pf"].click()
+    assert "≤ 0.550 V" in win.cv_map.fig.axes[0].get_title(loc="left")
+    win.mp_kind["vmin"].click()
     win.set_eol(False)
     win.apply_conditions()
     assert win.kpi["write_all"]["val"].text() == app_vmin and all(w.isHidden() for w in win.eol_cells)
@@ -465,6 +484,53 @@ def one_assist_ok(win) -> None:
     win.sw_axis.setCurrentIndex(0)
     win.apply_conditions()
     print("  NBL / CPL 하나만 사용 OK")
+
+
+def map_passfail_ok(win) -> None:
+    """Pass/Fail map: 격자점의 색 = Vmin ≤ 목표 (추정 못 한 점은 fail), 목표가 Vop 범위 밖이어도 맞는다."""
+    import numpy as np
+    from matplotlib.colors import to_rgb
+    keep = win.last["map"]
+    xa, xs, ya, ys, res, cond, z_t = keep
+    nm = "read_all"
+    r0 = res[nm]
+    ext = r0.ext.copy()
+    ext[:3] = np.nan                                            # 추정 못 한 점
+    win.last["map"] = (xa, xs, ya, ys, dict(res, **{nm: type(r0)(r0.vmin, r0.censored, ext=ext)}), cond, z_t)
+    tgt0 = win.mp_target.text()
+    win.mp_kind["pf"].click()
+    for tgt in ("0.55", "0.6", "0.95", "0.3"):
+        win.mp_target.setText(tgt)
+        win._redraw_map()
+        V = win.last["map_V"][1]
+        assert np.isnan(V[0, :3]).all()
+        fig = win.cv_map.fig
+        ax = fig.axes[0]
+        assert f"≤ {float(tgt):.3f} V" in ax.get_title(loc="left") and not fig.axes[1].axison
+        P = np.nan_to_num(V, nan=9.0) <= float(tgt)
+        t = float(tgt)
+        cs = next(c for c in ax.collections if getattr(c, "filled", False))
+        assert np.allclose(cs.get_facecolor()[0][:3], 1.0) and np.allclose(cs.get_facecolor()[1][:3], to_rgb(win.MAP_FAIL))
+        fail = cs.get_paths()[1]
+        ox = ax.get_xlim()[0] - xs[0]
+        oy = ax.get_ylim()[0] - ys[0]
+        n = 0
+        for i in range(1, len(ys) - 1):
+            for j in range(1, len(xs) - 1):
+                # 경계 바로 옆과 추정 못 한 점의 이웃은 그림 보간 / smoothing 이 섞인다
+                if abs(np.nan_to_num(V[i, j], nan=9.0) - t) < 0.02 or (i <= 2 and j <= 4):
+                    continue
+                assert fail.contains_point((xs[j] + ox, ys[i] + oy)) == (not P[i, j]), (tgt, i, j, V[i, j])
+                n += 1
+        assert n > 100, n
+    win.mp_target.setText("")
+    win._redraw_map()
+    assert "목표 Vmin" in win.status.text()
+    win.mp_target.setText(tgt0)
+    win.last["map"] = keep
+    win.mp_kind["vmin"].click()
+    assert win.cv_map.fig.axes[1].axison
+    print("  Contour Pass/Fail map OK")
 
 
 def map_basis_ok(win, wait) -> None:
@@ -724,6 +790,7 @@ def gui_smoke(found) -> None:
     win.mp_box.setChecked(False)              # corner box 끄기
     assert len(win.cv_map.fig.axes[0].lines) < n_box
     win.mp_box.setChecked(True)
+    map_passfail_ok(win)
     vt_map = dict(win.last)
     map_basis_ok(win, wait)
     win._store_map(*vt_map["map"], *vt_map["map_corner"], vt_map["map_raw"])
@@ -759,6 +826,8 @@ def gui_smoke(found) -> None:
     v = cor.set_index("Corner").loc["FSG", "Read · SNMR Vmin (V)"]
     assert abs(float(v) - cr["vmin"]["read_all"][i]) < 1e-4, (v, cr["vmin"]["read_all"][i])
     assert "조건" in tb
+    E = np.vstack([extended_vmin(r, vb_) for r in win.last["map"][4].values()])
+    assert np.array_equal(g["pass"].to_numpy(bool), (E <= float(win.mp_target.text())).all(axis=0))
     assert win.mp_result.isHidden()           # Contour 그림 위 설명 없음
     # 현재 조건 Vmin CSV
     win.save_point()
@@ -780,10 +849,22 @@ def gui_smoke(found) -> None:
     win.run_sens()
     assert wait(lambda: not win.busy and "sens" in win.last)
     win.save_sens()
-    ds = pd.read_csv(os.path.join(td, "sensitivity.csv"))
-    assert "NFET Vt shift [cn] (mV)" in set(ds["축"]), set(ds["축"])
-    labels = [t.get_text() for t in win.cv_sens.fig.axes[0].get_yticklabels()]
-    assert "NFET Vt shift" in labels, labels
+    ds = read_tables(os.path.join(td, "sensitivity.csv"))
+    assert {"PG Vt shift (mV)", "PD Vt shift (mV)", "WLUD"} <= set(ds["민감도"]["항목"]), ds["민감도"]
+    t = win.sens_table
+    assert t.rowCount() == len(ds["민감도"])
+    v0 = win.last["sens"]["vmin"]
+    for tgt, head in ((v0 - 0.01, "필요 변화량"), (v0 + 0.02, "허용 상한")):
+        win.sens_target.setText(f"{tgt:.4f}")
+        win.last.pop("sens")
+        win.run_sens()
+        assert wait(lambda: not win.busy and "sens" in win.last)
+        assert t.horizontalHeaderItem(3).text() == head
+    win.set_basis("worst")
+    assert win.sens_note.text() == "조건 변경됨"
+    win.run_sens()
+    assert wait(lambda: not win.busy and win.last["sens"]["basis"] != "TT")
+    win.set_basis("tt")
     print("  CSV 내보내기 (단일축 / Contour 격자+corner / 민감도), 슬라이더 이름 OK")
     # 모델 파일이 바뀌면 (재학습) 자동으로 다시 불러온다: 바뀐 뒤 두 번 연속 같으면
     mp = win.engine.slots["read_all"].path

@@ -11,7 +11,7 @@
   - 현재 조건 Vmin: 왼쪽 패널의 조건 한 점에서 모드별 Vmin, Vmin (= read · write 중 큰 값), mu / sigma / z 곡선.
   - 단일축: 한 축만 움직였을 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계 (process window), Global corner box.
-  - 민감도: 축마다 학습 범위 끝까지 옮겼을 때 Vmin 변화 (tornado).
+  - 민감도: 목표 Vmin 을 만족하려면 항목(PU / PG / PD, assist)마다 단독으로 얼마나 바꿔야 하는지. 이미 통과면 허용 범위.
   - 일괄 예측: 조건 CSV → Vmin CSV.
 
 모델을 처음 열 때 GP 행렬(8500행이면 모델당 약 10~30 s)을 계산해서 model.pkl 옆 studio_cache/ 에 저장한다.
@@ -352,7 +352,7 @@ def bench(paths: List[Path], cache: bool = True, vop_step: float = 0.005,
     ys = np.linspace(*eng.axis_range(ya), 25)
     run(f"Contour 25x25 ({xa}, {ya})", lambda: eng.plane(cond, xa, xs, ya, ys, z))
     run(f"단일축 81점 ({xa})", lambda: eng.sweep(cond, xa, np.linspace(*eng.axis_range(xa), 81), z))
-    run("민감도", lambda: eng.sensitivity(cond, z))
+    run("민감도", lambda: eng.required_change(cond, z, sum(eng.vop_bounds()) / 2))
     return out
 
 
@@ -665,6 +665,40 @@ if _QT:
         def _style(self) -> None:
             self.lab.setStyleSheet("font-weight:700;" if self.is_changed else f"color:{C['muted']};")
             self.btn.setVisible(self.is_changed)
+
+    def _sens_value(v: float, unit: str) -> str:
+        return f"{v:.1f} {unit}" if unit in ("mV", "%") else f"{v:.3f}"
+
+    class ZoneBar(QW.QWidget):
+        """민감도 표의 막대: 학습 범위(회색), 목표 만족 구간(초록), 현재값(○), 필요한 이동(화살표)."""
+
+        def __init__(self, r: Dict[str, Any]) -> None:
+            super().__init__()
+            self.r = r
+
+        def paintEvent(self, _e) -> None:
+            r, p = self.r, QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            w, y = self.width() - 28, self.height() / 2
+
+            def x(d: float) -> float:
+                return 14 + w * (d - r["lo"]) / max(r["hi"] - r["lo"], 1e-12)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor(C["border"]))
+            p.drawRect(QtCore.QRectF(14, y - 5, w, 10))
+            p.setBrush(QtGui.QColor("#7CC79A"))
+            for a, b in r["zones"]:
+                p.drawRect(QtCore.QRectF(x(a), y - 5, max(x(b) - x(a), 2.0), 10))
+            if r["need"] is not None:
+                p.setPen(QtGui.QPen(QtGui.QColor(C["accent"]), 2))
+                a, b = x(0.0), x(r["need"])
+                k = 6 if b < a else -6
+                for q in ((a, y), (b + k, y - 4), (b + k, y + 4)):
+                    p.drawLine(QtCore.QPointF(*q), QtCore.QPointF(b, y))
+            p.setPen(QtGui.QPen(QtGui.QColor(C["text"]), 2))
+            p.setBrush(QtGui.QColor(C["surface"]))
+            p.drawEllipse(QtCore.QRectF(x(0.0) - 5, y - 5, 10, 10))
+            p.end()
 
     class AxisCell(AxisCtl):
         """PU / PG / PD 표의 한 칸. 누르면 선택되고 바로 입력할 수 있다."""
@@ -2409,13 +2443,15 @@ if _QT:
                 row2.addWidget(hi_e)
                 row2.addSpacing(12)
                 self.mp_rng[key] = (cb, lo_e, hi_e)
-            self.mp_abs = QW.QCheckBox("Vt 절대값으로 표시")
+            row2.addWidget(self._map_kind_toggle())
+            row2.addSpacing(12)
+            self.mp_abs = QW.QCheckBox("Vt 절대값")
             self.mp_abs.setToolTip("corners.json 의 TT Vtsat 을 더해 NFET / PFET Vt 축을 절대값(mV)으로 그립니다")
             self.mp_abs.setChecked(True)
             self.mp_abs.toggled.connect(lambda *_: self._redraw_map())
             row2.addWidget(self.mp_abs)
             row2.addSpacing(12)
-            self.mp_box = QW.QCheckBox("Global corner box 표시")
+            self.mp_box = QW.QCheckBox("Corner box")
             self.mp_box.setToolTip("corners.json 의 FFG / FSG / SSG / SFG 점을 box 로 그리고 각 점의 Vmin 을 씁니다")
             self.mp_box.setChecked(True)
             self.mp_box.toggled.connect(lambda *_: self._redraw_map())
@@ -2440,6 +2476,32 @@ if _QT:
 
         EOL_T0_LINE = "#7B2CBF"     # EOL Contour 에 겹치는 T0 목표선
         MAP_WIDE = {"cn": (-100.0, 100.0), "pu": (-100.0, 100.0)}   # Vt shift 축은 외삽이어도 ±100 mV 까지
+
+        MAP_FAIL = "#EE9A94"              # Pass/Fail map 의 fail (pass 는 흰색)
+
+        def _map_kind_toggle(self) -> "QW.QFrame":
+            """[Vmin | Pass/Fail]: 같은 계산 결과를 Vmin 색 / 목표 Vmin 합격 여부로 그린다 (다시 계산하지 않음)."""
+            box = QW.QFrame()
+            box.setObjectName("seg")
+            bl = QW.QHBoxLayout(box)
+            bl.setContentsMargins(2, 2, 2, 2)
+            bl.setSpacing(0)
+            grp = QW.QButtonGroup(box)
+            grp.setExclusive(True)
+            self.mp_kind = {}
+            for key, text in (("vmin", "Vmin"), ("pf", "Pass/Fail")):
+                b = QW.QPushButton(text)
+                b.setObjectName("segbtn")
+                b.setCheckable(True)
+                b.setChecked(key == "vmin")
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(text) + 30)
+                b.clicked.connect(lambda *_: self._redraw_map())
+                grp.addButton(b)
+                bl.addWidget(b)
+                self.mp_kind[key] = b
+            box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
+            return box
 
         VT_AXES = ("cn", "sk", "pu")      # Vtsat 축 = Global corner 가 움직이는 축
 
@@ -2570,6 +2632,7 @@ if _QT:
         def _redraw_map(self) -> None:
             import numpy as np
             from matplotlib.lines import Line2D
+            from matplotlib.patches import Patch
             from core.studio_engine import axis_label, axis_title, extended_vmin
             if "map" not in self.last:
                 return
@@ -2579,6 +2642,10 @@ if _QT:
                 tgt: Optional[float] = float(self.mp_target.text())
             except ValueError:
                 tgt = None
+            pf = self.mp_kind["pf"].isChecked()
+            if pf and tgt is None:
+                self.set_status("목표 Vmin 을 숫자로 입력하세요", "bad")
+                return
             key = self.mp_view_keys[max(0, self.mp_view.currentIndex())]
             eol, res0 = self.last.get("map_eol", (None, None))
             tgt0 = tgt
@@ -2601,6 +2668,8 @@ if _QT:
             title = tag + ("Vmin (Read / Write max)" if key == "__chip__" else f"{self.engine.slots[key].title} Vmin")
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
+            if pf:
+                title += f" ≤ {tgt:.3f} V"
             vt = self._vt_plane(xa, ya)
             if not vt:
                 title += "   [TT]" if basis == "TT" else "   [worst corner: read FSG / write SFG]"
@@ -2624,16 +2693,30 @@ if _QT:
             (txl_, txh_), (tyl_, tyh_) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             XXg, YYg = np.meshgrid(xs, ys)
             exm = (XXg < txl_ - 1e-9) | (XXg > txh_ + 1e-9) | (YYg < tyl_ - 1e-9) | (YYg > tyh_ + 1e-9)
-            fx, fy, D = _display_field(xs, ys, V, vb, extrap=exm)
+
+            def field(v, t=tgt):
+                v = np.asarray(v, float).reshape(shape)
+                if not pf:
+                    return _display_field(xs, ys, v, vb, extrap=exm)
+                # Pass/Fail: 추정 못 한 점은 fail, 목표가 Vop 범위 밖이어도 누른 값과 비교되지 않게 범위를 넓힌다
+                b = (min(vb[0], t), max(vb[1], t))
+                return _display_field(xs, ys, np.where(np.isnan(v), b[1] + 1.0, v), b, extrap=exm)
+            fx, fy, D = field(V)
             XX, YY = np.meshgrid(fx + ox, fy + oy)
-            import matplotlib.pyplot as _plt
-            cmap = _plt.get_cmap("RdYlGn_r").copy()
-            cmap.set_over("#7A0019")
-            cmap.set_under("#004D25")
-            cf = ax.contourf(XX, YY, D, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
-            cb = fig.colorbar(cf, cax=cax, extend="both")
-            cb.set_label(f"Vmin (V)   (> {vb[1]:g} = fail)")
             handles = []
+            if pf:
+                ax.contourf(XX, YY, D, levels=[-np.inf, tgt, np.inf], colors=["white", self.MAP_FAIL])
+                cax.axis("off")
+                handles += [Patch(fc="white", ec=C["muted"], label=f"pass  (Vmin ≤ {tgt:.3f} V)"),
+                            Patch(fc=self.MAP_FAIL, ec=C["muted"], label="fail")]
+            else:
+                import matplotlib.pyplot as _plt
+                cmap = _plt.get_cmap("RdYlGn_r").copy()
+                cmap.set_over("#7A0019")
+                cmap.set_under("#004D25")
+                cf = ax.contourf(XX, YY, D, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
+                cb = fig.colorbar(cf, cax=cax, extend="both")
+                cb.set_label(f"Vmin (V)   (> {vb[1]:g} = fail)")
             if tgt is not None:
                 if np.isfinite(D).any() and np.nanmin(D) <= tgt <= np.nanmax(D):
                     cs = ax.contour(XX, YY, D, levels=[tgt], colors=C["text"], linewidths=2.2)
@@ -2641,7 +2724,7 @@ if _QT:
                 handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"{tag}target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
-                        Di = _display_field(xs, ys, ext[n].reshape(shape), vb, extrap=exm)[2]
+                        Di = field(ext[n])[2]
                         if np.nanmin(Di) <= tgt <= np.nanmax(Di):
                             ax.contour(XX, YY, Di, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
@@ -2653,7 +2736,7 @@ if _QT:
                     Vx = pick({n: extended_vmin(r, vb) for n, r in rr.items()})
                     if Vx is None:
                         return
-                    Dx = _display_field(xs, ys, Vx.reshape(shape), vb, extrap=exm)[2]
+                    Dx = field(Vx, t)[2]
                     if np.nanmin(Dx) <= t <= np.nanmax(Dx):
                         ax.contour(XX, YY, Dx, levels=[t], colors=color, linewidths=lw, linestyles=ls)
                     handles.append(Line2D([], [], color=color, lw=lw, ls=ls, label=label))
@@ -3031,163 +3114,123 @@ if _QT:
         # ---- 민감도 ----
         def _build_sens(self, lay) -> None:
             card, row = self._controls()
-            self.sens_swing = QW.QComboBox()
-            self.sens_swing.addItems(["학습 범위", "Global corner 범위"])
-            self.sens_swing.setToolTip("Tornado 에서 각 축을 흔드는 폭.\n학습 범위: 하한 ~ 상한\n"
-                                       "Global corner 범위: 현재값 ± corner offset 최대 (Vt 축만)")
+            self._basis_toggle(row)
             self.sens_target = QW.QLineEdit(_fmt(round(sum(self.engine.vop_bounds()) / 2, 2), 3))
             self.sens_target.setAlignment(Qt.AlignmentFlag.AlignRight)
             self.sens_target.returnPressed.connect(self.run_sens)
-            self._field(row, "Tornado 폭", self.sens_swing, 150)
             self._field(row, "목표 Vmin (V)", self.sens_target, 66)
             row.addWidget(_btn("계산", self.run_sens, "accent"))
             row.addStretch(1)
             row.addWidget(_btn("CSV 내보내기", self.save_sens, "small"))
-            row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sens.fig, "sensitivity"), "small"))
+            row.addWidget(_btn("그림 저장", self.save_sens_fig, "small"))
             lay.addWidget(card)
-            card, cl = _card((14, 10, 14, 8))
-            self.sens_note = _lab("", wrap=True)
-            self.sens_note.setVisible(False)       # 결과가 낡았을 때만 보인다
+            self.sens_card, cl = _card((14, 10, 14, 8))
+            self.sens_note = _lab("")              # 현재 Vmin → 목표 요약. 조건이 바뀌면 '조건 변경됨'
             cl.addWidget(self.sens_note)
-            split = QW.QHBoxLayout()
-            self.cv_sens = Canvas((7, 4.6))
-            split.addWidget(self.cv_sens, 3)
-            side = QW.QVBoxLayout()
-            side.setSpacing(4)
-            self.margin_head = _lab("Margin", "bold")
-            side.addWidget(self.margin_head)
-            self.margin_table = QW.QTableWidget()
-            self.margin_table.verticalHeader().setVisible(False)
-            self.margin_table.setEditTriggers(QW.QAbstractItemView.EditTrigger.NoEditTriggers)
-            self.margin_table.setShowGrid(False)
-            self.margin_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.margin_table.setSelectionMode(QW.QAbstractItemView.SelectionMode.NoSelection)
-            side.addWidget(self.margin_table, 1)
-            self.margin_head.setToolTip("한 축만 움직일 때 Vmin (Read / Write 중 높은 값) 이 목표에 닿기까지 남은 양")
-            split.addLayout(side, 2)
-            cl.addLayout(split, 1)
-            lay.addWidget(card, 1)
-
-        def _sens_swing(self, cond: Dict[str, float]) -> Optional[Dict[str, Tuple[float, float]]]:
-            """Tornado 폭: None = 학습 범위. Global corner 범위 = 현재값 ± (corner offset 절대값 최대 × (1-개선%))."""
-            if self.sens_swing.currentIndex() != 1 or not self.corner_sets:
-                return None
-            k = max(0.0, 1.0 - self.improve / 100.0)
-            amp: Dict[str, float] = {}
-            for d in self.corner_sets.values():
-                for off in d["corners"].values():
-                    for a, v in off.items():
-                        if a in cond:
-                            amp[a] = max(amp.get(a, 0.0), abs(k * v))
-            return {a: (cond[a] - w, cond[a] + w) for a, w in amp.items() if w > 0}
+            t = self.sens_table = QW.QTableWidget()
+            t.verticalHeader().setVisible(False)
+            t.verticalHeader().setDefaultSectionSize(36)
+            t.setEditTriggers(QW.QAbstractItemView.EditTrigger.NoEditTriggers)
+            t.setShowGrid(False)
+            t.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            t.setSelectionMode(QW.QAbstractItemView.SelectionMode.NoSelection)
+            cl.addWidget(t, 1)
+            lay.addWidget(self.sens_card, 1)
 
         def run_sens(self) -> None:
             cond, z_t = self.cond(), self.z_target()
             try:
                 tgt = float(self.sens_target.text())
             except ValueError:
+                tgt = math.nan
+            if not math.isfinite(tgt):
                 self.set_status("목표 Vmin 을 확인하세요", "bad")
                 return
-            if self.sens_swing.currentIndex() == 1 and not self.corner_sets:
-                self.set_status("corners.json 이 없어 학습 범위로 계산합니다", "warn")
-            swing = self._sens_swing(cond)
-            label = "Global corner 범위" if swing is not None else "학습 범위"
+            bm, imp, basis = self._by_mode(), self.improve, self._basis_text()
+            self._run(f"민감도 ({basis})",
+                      lambda p: dict(self.engine.required_change(cond, z_t, tgt, bm, imp, progress=p),
+                                     cond=cond, z=z_t, basis=basis), self._draw_sens)
 
-            def work(p):
-                return {"tornado": self.engine.sensitivity(cond, z_t, swing), "margin":
-                        self.engine.margin(cond, z_t, tgt), "target": tgt, "swing": label}
-            self._run("민감도", work, self._draw_sens)
+        def _sens_vtext(self, v: float) -> str:
+            lo, hi = self.engine.vop_bounds()
+            return f"≤ {lo:.3f} V" if v <= lo else f"> {hi:.3f} V" if v > hi else f"{v:.3f} V"
+
+        @staticmethod
+        def _sens_text(r: Dict[str, Any], d: Optional[float] = None) -> str:
+            """d 없음: 현재값. d: 변화량 (Vt = mV, 산포·Mobility = 현재값 대비 %, WLUD = 비율 차이, assist = %)."""
+            u = r["unit"]
+            if d is None:
+                return _sens_value(r["now"], u)
+            if u in ("mV", "%"):
+                return f"{d:+.1f} {u}"
+            if r["axis"] == "wl_ratio" or abs(r["now"]) < 1e-9:
+                return f"{d:+.3f}"
+            return f"{d / abs(r['now']) * 100:+.1f} %"
 
         def _draw_sens(self, out) -> None:
-            import numpy as np
-            from core.studio_engine import axis_label
-            from matplotlib.colors import to_rgba
             self.dirty["sens"] = False
-            self.last["sens"] = out["tornado"]
-            self.last["sens_all"] = out
-            res = out["tornado"]
-            self.sens_note.setVisible(False)
-            self._fill_margin(out["margin"], out["target"])
-            vb = self.engine.vop_bounds()
-            fig = self.cv_sens.fig
-            fig.clear()
-            names = list(res)
-            axs = fig.subplots(1, len(names), squeeze=False)[0]
-            for ax, n in zip(axs, names):
-                d = res[n]
-                items = []
-                for a, (b, lo, hi) in d.items():
-                    dl = (lo - b) * 1e3 if np.isfinite(lo) and np.isfinite(b) else np.nan
-                    dh = (hi - b) * 1e3 if np.isfinite(hi) and np.isfinite(b) else np.nan
-                    items.append((a, dl, dh, lo, hi))
-                items.sort(key=lambda t: max(abs(np.nan_to_num(t[1], nan=1e3)), abs(np.nan_to_num(t[2], nan=1e3))))
-                ys = np.arange(len(items))
-                col = self.colors[n]
-                ax.barh(ys, [np.nan_to_num(t[1]) for t in items], color=to_rgba(col, 0.35), height=0.62,
-                        label="axis at min")
-                ax.barh(ys, [np.nan_to_num(t[2]) for t in items], color=col, height=0.62, label="axis at max")
-                for y, (a, dl, dh, lo, hi) in zip(ys, items):
-                    for dv, raw in ((dl, lo), (dh, hi)):
-                        if not np.isfinite(dv):
-                            ax.text(0, y, "  fail" if not np.isfinite(raw) else "", va="center", fontsize=7,
-                                    color=C["bad"])
-                        elif abs(raw - vb[0]) < 1e-9:
-                            ax.text(dv, y, "≤", va="center", ha="right" if dv < 0 else "left", fontsize=7,
-                                    color=C["muted"])
-                ax.set_yticks(ys)
-                ax.set_yticklabels([axis_label(t[0]) for t in items])   # 왼쪽 슬라이더와 같은 이름
-                ax.axvline(0, color=C["text"], lw=1)
-                b = next(iter(d.values()))[0] if d else math.nan
-                ax.set_title(f"{self.engine.slots[n].title}   (now {b:.3f} V)" if np.isfinite(b)
-                             else self.engine.slots[n].title, loc="left")
-                ax.set_xlabel("ΔVmin (mV)")
-                ax.grid(axis="y", visible=False)
-                ax.legend(loc="lower right")
-            self.cv_sens.draw()
+            self.last["sens"] = out
+            ok, tgt, v0 = out["ok"], out["target"], out["vmin"]
+            res = f"통과, 여유 {(tgt - v0) * 1e3:.0f} mV" if ok else \
+                f"{(v0 - tgt) * 1e3:.0f} mV 낮춰야 함" if v0 <= self.engine.vop_bounds()[1] else "미달"
+            by = self.engine.slots[out["by"]].title.split(" ")[0]
+            self.sens_note.setStyleSheet("font-size:12pt; font-weight:700;")
+            self.sens_note.setText(f"현재 {self._sens_vtext(v0)} ({by} 결정)  →  목표 {tgt:.3f} V  "
+                                   f"<span style='color:{C['ok'] if ok else C['bad']}'>{res}</span>")
 
-        def _fill_margin(self, mg: Dict[str, Dict[str, Any]], tgt: float) -> None:
-            """축별 margin 표: 여유가 작은 축부터."""
-            import numpy as np
-            from core.studio_engine import axis_label, axis_unit
-            t = self.margin_table
-            cols = ["축", "현재", "− 방향", "+ 방향", "결정"]
+            def key(r):
+                ds = [abs(x) for x in ((r["dn"], r["up"]) if ok else (r["need"],)) if x is not None]
+                return (0, min(ds) / max(r["hi"] - r["lo"], 1e-9)) if ds else (1, r["best"])
+            rows = out["rows"] = sorted(out["rows"], key=key)
+            t = self.sens_table
+            cols = ["항목", "현재"] + (["허용 하한", "허용 상한"] if ok else ["필요 값", "필요 변화량"]) + \
+                ["목표 만족 구간", "단독 최저 Vmin", "민감도"]
+            t.clear()
             t.setColumnCount(len(cols))
             t.setHorizontalHeaderLabels(cols)
-
-            def key(item):
-                d = item[1]
-                v = [x for x in (d["dn"], d["up"]) if np.isfinite(x)]
-                return min(v) / max(1e-9, (lambda r: r[1] - r[0])(self.engine.axis_range(item[0]))) if v else 9e9
-            items = sorted(mg.items(), key=key)
-            t.setRowCount(len(items))
-            vmin_now = next(iter(mg.values()))["vmin_now"] if mg else float("nan")
-            self.margin_head.setText(f"Margin  ·  목표 {tgt:.3f} V  ·  현재 Vmin "
-                                     + (f"{vmin_now:.3f} V" if np.isfinite(vmin_now) else "fail"))
-            for r, (a, d) in enumerate(items):
-                u = axis_unit(a)
-                nd = 1 if u in ("mV", "%") else 3
-
-                def txt(v):
-                    if not np.isfinite(v):
-                        return "> 범위"
-                    if v == 0.0:
-                        return "fail (현재)"
-                    return f"{v:.{nd}f}{' ' + u if u else ''}"
-                who = {d["dn_by"], d["up_by"]} - {""}
-                vals = [axis_label(a), _fmt(d["now"], nd), txt(d["dn"]), txt(d["up"]),
-                        ", ".join(self.engine.slots[w].mode for w in sorted(who) if w in self.engine.slots)]
+            t.setRowCount(len(rows))
+            t.horizontalHeaderItem(4).setToolTip("막대 = 학습 범위, 초록 = 목표 Vmin 만족, ○ = 현재값")
+            t.horizontalHeaderItem(5).setToolTip("이 항목만 학습 범위 안에서 움직여 얻는 가장 낮은 Vmin")
+            t.horizontalHeaderItem(6).setToolTip("현재값에서 조금 움직였을 때 Vmin 변화")
+            right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            for i, r in enumerate(rows):
+                at = lambda d: _sens_value(r["now"] + d, r["unit"])  # noqa: E731
+                if ok:
+                    mid = ["제한 없음" if d is None else f"{at(d)}  ({self._sens_text(r, d)})" for d in (r["dn"], r["up"])]
+                elif r["need"] is None:
+                    mid = ["단독 불가", "–"]
+                else:
+                    mid = [at(r["need"]), self._sens_text(r, r["need"])]
+                sl = r["slope"] * 1e3
+                sl = "–" if not math.isfinite(sl) else "0 mV" if abs(sl) < 0.05 else f"{sl:+.1f} mV"
+                vals = [r["name"], self._sens_text(r), *mid, "",
+                        self._sens_vtext(r["best"]), f"{sl} / {self._sens_text(r, r['step']).replace('.0 ', ' ')}"]
                 for c, v in enumerate(vals):
                     it = QW.QTableWidgetItem(v)
-                    if c in (1, 2, 3):
-                        it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    if c in (2, 3) and (v.startswith("fail") or (r == 0 and v not in ("> 범위",))):
-                        it.setForeground(QtGui.QColor(C["bad"] if v.startswith("fail") else C["warn"]))
-                    t.setItem(r, c, it)
+                    if c:
+                        it.setTextAlignment(right)
+                    if not ok and c in (2, 3):
+                        if r["need"] is None:
+                            it.setForeground(QtGui.QColor(C["bad"]))
+                        elif c == 3:
+                            f = it.font()
+                            f.setBold(True)
+                            it.setFont(f)
+                            it.setForeground(QtGui.QColor(C["accent"]))
+                    t.setItem(i, c, it)
+                t.setCellWidget(i, 4, ZoneBar(r))
             hd = t.horizontalHeader()
-            hd.setStretchLastSection(False)
-            hd.setSectionResizeMode(0, QW.QHeaderView.ResizeMode.ResizeToContents)
-            for j in range(1, len(cols)):
-                hd.setSectionResizeMode(j, QW.QHeaderView.ResizeMode.Stretch)
+            for c in range(len(cols)):
+                hd.setSectionResizeMode(c, QW.QHeaderView.ResizeMode.Stretch if c == 4
+                                        else QW.QHeaderView.ResizeMode.ResizeToContents)
+
+        def save_sens_fig(self) -> None:
+            if "sens" not in self.last:
+                return
+            p, _ = QW.QFileDialog.getSaveFileName(self, "그림 저장", "sensitivity.png", "PNG (*.png)")
+            if p:
+                good = self.sens_card.grab().save(p)
+                self.set_status(f"저장: {p}" if good else f"저장 실패: {p}", "ok" if good else "bad")
 
         # ---- 일괄 예측 ----
         def _build_batch(self, lay) -> None:
@@ -3902,19 +3945,36 @@ if _QT:
                 g[self._vcol(n)] = [self._vval(x) for x in v]
             if len(res) > 1:
                 g["Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
+            try:
+                tgt = float(self.mp_target.text())
+            except ValueError:
+                tgt = float("nan")
+            eol, res0 = self.last.get("map_eol", (None, None))
+            tgt0 = tgt
+            goal: Dict[str, Any] = {"목표 Vmin (V)": tgt}
+            if eol:
+                tgt = tgt0 + eol["gb"]             # EOL 목표 = T0 목표 + Guard band
+                goal = {"T0 목표 Vmin (V)": tgt0, "EOL 목표 Vmin (V)": round(tgt, 6)}
+            ext = {n: extended_vmin(r, vb) for n, r in res.items()}        # 화면 Pass/Fail 과 같은 값으로 판정
+            for n, v in ext.items():
+                g[f"{self.engine.slots[n].title} pass"] = v <= tgt
+            if len(res) > 1:
+                g["pass"] = self._chip_ext(ext) <= tgt
+            if eol:
+                self._add_t0(g, res0)
+                ext0 = {n: extended_vmin(r, vb) for n, r in res0.items()}
+                g["T0 pass"] = (self._chip_ext(ext0) if len(res) > 1 else next(iter(ext0.values()))) <= tgt0
             for n, r in (self.last.get("map_raw") or {}).items():         # 보정 전 (메인 모델 그대로)
                 g[f"{self.engine.slots[n].title} Vmin 보정 전 (V)"] = [self._vval(x) for x in self._filled(r)]
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             out = (XX.ravel() < txl - 1e-9) | (XX.ravel() > txh + 1e-9) | \
                   (YY.ravel() < tyl - 1e-9) | (YY.ravel() > tyh + 1e-9)
-            eol, res0 = self.last.get("map_eol", (None, None))
             if eol:
-                self._add_t0(g, res0)
                 out |= self._aged_out(cond, {xa: XX.ravel(), ya: YY.ravel()}, eol)
             g["비고"] = self._flags(cols, out)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
             tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={**self._eol_info(eol), "목표 z": round(z_t, 4),
-                                                                              "기준": basis}))]
+                                                                              "기준": basis, **goal}))]
             n_c = 0
             if cr is not None:
                 # 모드마다 자기 corner 파일의 점 (화면 box 와 같은 점·같은 값)
@@ -3945,28 +4005,27 @@ if _QT:
             self.set_status(f"저장: {p}  (격자 {len(xs)}×{len(ys)} + corner {n_c} 점)", "ok")
 
         def save_sens(self) -> None:
-            """민감도 CSV: tornado (축 양 끝 Vmin) + margin (목표 Vmin 까지 여유)."""
-            if "sens_all" not in self.last:
+            """민감도 CSV: 조건 + 항목별 필요 변화량 (미달) / 허용 범위 (통과)."""
+            if "sens" not in self.last:
                 return
             p = self._save_csv("민감도 CSV", "sensitivity.csv")
             if not p:
                 return
             import pandas as pd
-            out = self.last["sens_all"]
-            cond = self.cond()
+            out = self.last["sens"]
             rows = []
-            for n, d in out["tornado"].items():
-                for a, (b, lo, hi) in d.items():
-                    rows.append({"section": "tornado", "model": n, "축": self._csv_axis(a), "now": cond.get(a),
-                                 "swing": out["swing"], "vmin_now_V": b, "vmin_at_min_V": lo, "vmin_at_max_V": hi,
-                                 "dVmin_at_min_mV": (lo - b) * 1e3, "dVmin_at_max_mV": (hi - b) * 1e3})
-            for a, d in out["margin"].items():
-                rows.append({"section": "margin", "model": "Vmin (max)", "축": self._csv_axis(a), "now": d["now"],
-                             "target_vmin_V": out["target"], "vmin_now_V": d["vmin_now"],
-                             "margin_minus": d["dn"], "margin_plus": d["up"],
-                             "minus_extrapolated": d["dn_ext"], "plus_extrapolated": d["up_ext"],
-                             "minus_by": d["dn_by"], "plus_by": d["up_by"]})
-            pd.DataFrame(rows).to_csv(p, index=False, float_format="%.6g")
+            for r in out["rows"]:
+                u = f" ({r['unit']})" if r["unit"] in ("mV", "%") else ""
+                at = lambda d: None if d is None else r["now"] + d  # noqa: E731
+                rows.append({"항목": r["name"] + u, "현재": r["now"], "필요 값": at(r["need"]), "필요 변화량": r["need"],
+                             "허용 하한": at(r["dn"]), "허용 상한": at(r["up"]),
+                             "범위 하한": at(r["lo"]), "범위 상한": at(r["hi"]),
+                             "목표 만족 구간": " / ".join(f"{at(a):.4g} ~ {at(b):.4g}" for a, b in r["zones"]),
+                             "단독 최저 Vmin (V)": self._vval(r["best"]), "최저일 때 값": at(r["best_at"]),
+                             "민감도 step": r["step"], "ΔVmin (mV)": r["slope"] * 1e3})
+            info = {"기준": out["basis"], "목표 z": round(out["z"], 4), "목표 Vmin (V)": out["target"],
+                    "현재 Vmin (V)": self._vval(out["vmin"]), "결정": self.engine.slots[out["by"]].title}
+            self._write_tables(p, [("조건", self._cond_table(out["cond"], extra=info)), ("민감도", pd.DataFrame(rows))])
             self.set_status(f"저장: {p}", "ok")
 
         def save_condition(self) -> None:

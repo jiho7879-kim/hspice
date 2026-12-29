@@ -310,9 +310,11 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.
     두 축이 모두 Vtsat(cn, sk, pu)이면 map 은 기준(TT / Worst)과 상관없이 각 점 자체의 Vmin 이다. corner box 숫자(그 corner Vtsat 으로 구한
     cn, pu 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의 색과 같다 (자동 테스트로 5 mV 안 확인).
-    이때는 기준 선택 대신 [Global corner box 표시] 로 box 를 켜고 끈다.
+    이때는 기준 선택 대신 [Corner box] 로 box 를 켜고 끈다.
     한 축이라도 Vtsat 이 아니면 기준 [TT | Worst corner] 를 골라 각 점의 TT Vmin 또는 worst corner Vmin 으로 그린다 (box 없음).
     한 축만 Vtsat 이면 그 축 값은 TT Vtsat 이고, Worst 는 거기서 corner 만큼 더 옮긴 점의 Vmin (단일축 Worst 와 같은 값).
+    표시 [Vmin | Pass/Fail]: Pass/Fail 은 수율 목표 z 에서 Vmin ≤ 목표 Vmin 인 곳을 흰색, 아닌 곳을 빨간색으로 그린다
+    (다시 계산하지 않음, 추정 못 한 점은 fail). CSV 에도 pass 열이 있다.
     색은 Vop 범위(예: 0.4~0.8 V) 고정, 넘는 곳은 조금 더 진한 색. 학습 범위 밖도 외삽값으로 채운다 (경계 표시 없음).
     학습 범위 밖 칸만 그림에서 살짝 smoothing (평면 추세 유지, 범위 안 격자값·corner 숫자·CSV 값은 그대로).
     그릴 때만 범위 밖 값을 경계 ±50 mV 로 누르고, 추정 못 한 점은 이웃 값으로 메운 뒤 4배 격자로 bicubic 보간한다
@@ -320,9 +322,10 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
     그림은 정사각형, legend 는 color bar 오른쪽.
     X / Y 범위를 직접 넣을 수 있다 (NFET / PFET Vt shift 축 기본 ±100 mV).
     corners.json 에 TT Vtsat(vtsat_mV) 이 있으면 cn / pu 축을 절대값으로 그린다
-    (NFET = (PG+PD)/2 + cn, PFET = |PU| + pu, [Vt 절대값으로 표시] 로 끔).
-  - 민감도: Tornado (한 축만 학습 범위 또는 Global corner 범위 양 끝으로 옮겼을 때 ΔVmin, 큰 순) +
-    Margin 표 (Vmin(Read / Write max) 이 목표 Vmin 에 닿기까지 축마다 − / + 방향으로 남은 여유, 작은 순).
+    (NFET = (PG+PD)/2 + cn, PFET = |PU| + pu, [Vt 절대값] 로 끔).
+  - 민감도: 목표 Vmin 까지 항목마다 단독으로 필요한 변화량 (PU / PG / PD 별 Vt·Local·Mobility, WLUD, NBL, CPL).
+    현재 Vmin 이 목표보다 높으면 필요 값·필요 변화량, 이미 통과면 허용 하한·상한. 학습 범위 안에서만 찾고,
+    혼자서 목표에 못 닿으면 "단독 불가" 와 단독 최저 Vmin. 민감도 열 = 현재값에서 step 만큼 움직였을 때 ΔVmin. TT / Worst corner.
   - 일괄 예측: 축 이름을 열로 가진 CSV → 모드별 Vmin, 칩 Vmin, 결정 모드, 외삽 축 CSV.
 - Vmin 규칙은 03_evaluate 와 같다 (`core.vmin.vmin_from_z`). Vop 만 5 mV 격자(`--vop-step`)로 촘촘히 본다.
   가장 낮은 Vop 에서 이미 목표 z 를 넘으면 `≤ 0.40 V`, 가장 높은 Vop 에서도 못 넘으면 `> 0.80 V` 로 표시한다.
