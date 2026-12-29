@@ -87,9 +87,9 @@ def main():
 
         # 공용 기본값: template 은 common.ini 폴더 기준 상대경로
         com = nc.make_text(nc.COMMON_TEXT, {
-            ("TEMPLATE", "INCLUDE"): "../tpl/inc.tpl", ("TEMPLATE", "READ"): "../tpl/snmr.tpl",
-            ("TEMPLATE", "WRITE"): "../tpl/bwrm.tpl", ("TEMPLATE", "VTSAT"): "../tpl/vtsat.tpl",
-            ("MEASURE", "READ_FILE"): "{stem}.mt0", ("DECK", "N_COND"): 40})
+            ("TEMPLATE", "INCLUDE"): "../tpl/inc.tpl", ("TEMPLATE", "SNMR"): "../tpl/snmr.tpl",
+            ("TEMPLATE", "BWRM"): "../tpl/bwrm.tpl", ("TEMPLATE", "TR"): "../tpl/vtsat.tpl",
+            ("MEASURE", "SNMR_FILE"): "{stem}.mt0", ("DECK", "N_COND"): 40})
         (shared / "nodes" / "common.ini").write_text(com, encoding="utf-8")
 
         # 1) 메뉴로 새 node·cell·PDK (공용에 저장)
@@ -208,9 +208,14 @@ def main():
         left = answer("1", str(jp), "14nm", "HD", "LPE", "v1", "1", "1")
         c3 = start.convert_json(None)
         assert c3 == "14nm/HD/LPE_v1" and not left()
+        # 변환하면 이미 만든 덱 폴더를 그대로 이어서 쓴다. 덱 내용을 비교하려고 여기서는 그 줄을 빼고 새 폴더에 만든다
+        pp = me / "nodes/14nm/pdk/LPE_v1.ini"
+        tx = pp.read_text(encoding="utf-8")
+        assert f"SNMR_DIR = {tmp}/j_read" in tx
+        pp.write_text("\n".join(x for x in tx.splitlines() if "_DIR = " not in x), encoding="utf-8")
         new, oldc = load_config(c3), load_config(jp)
         assert new["doe"] == oldc["doe"], (new["doe"], oldc["doe"])
-        assert new["simulate"] == {"queue": "q1"} and new["corners"]["vdd"] == 0.75
+        assert new["simulate"]["queue"] == "q1" and new["corners"]["vdd"] == 0.75
         gen = importlib.import_module("00_gen_decks")
         cor = importlib.import_module("00c_corners")
         for conf in (c3, str(jp)):

@@ -258,9 +258,9 @@ def _ensure_common(root: Path) -> None:
         return
     print("\n공용 기본값 파일(common.ini)이 아직 없습니다. template 경로만 적으면 됩니다 (Enter = 나중에 편집).")
     text = _ask_values(nc.COMMON_TEXT, [("TEMPLATE", "INCLUDE", "include template 경로"),
-                                        ("TEMPLATE", "READ", "read(snmr) template 경로"),
-                                        ("TEMPLATE", "WRITE", "write(bwrm) template 경로"),
-                                        ("TEMPLATE", "VTSAT", "Vtsat(corner) template 경로, 없으면 Enter")])
+                                        ("TEMPLATE", "SNMR", "SNMR template (read) 경로"),
+                                        ("TEMPLATE", "BWRM", "BWRM template (write) 경로"),
+                                        ("TEMPLATE", "TR", "TR template (Vtsat, corner 위치) 경로")])
     _write_new(root / "common.ini", text)
 
 
@@ -383,6 +383,7 @@ def convert_json(current: Optional[str], p: Optional[str] = None) -> Optional[st
             if (r / "common.ini").is_file():
                 merged.update(nc.read_layer(r / "common.ini"))
         extra = {k: v for k, v in nc.parse_text(com, "json").items() if not nc._same(v, merged.get(k))}
+        extra.update({k: "" for k, v in merged.items() if v and k not in nc.parse_text(com, "json")})   # JSON 에 없던 값
         ce = nc.make_text(ce, extra)
         if extra:
             notes.append(f"기존 common.ini 와 다른 값 {len(extra)}개는 cell 파일에 적었습니다: "
@@ -398,7 +399,15 @@ def convert_json(current: Optional[str], p: Optional[str] = None) -> Optional[st
         _write_new(f, tx)
     for n in notes:
         print(f"  [참고] {n}")
-    print("  JSON 의 덱·결과 폴더는 옮기지 않습니다. 새 결과는 work/<node>/<cell>/<PDK>/ 에 생깁니다.")
+    n, bad = nc.compare_json(Path(p), nc.Target(node, cell, f"{plat}_{ver}"))
+    if bad:
+        print(f"\n  [주의] JSON 과 다른 값이 있습니다 ({len(bad)}개 / 비교 {n}개). INI 를 확인하세요:")
+        for x in bad:
+            print(f"    - {x}")
+    else:
+        print(f"\n  JSON 과 대조: 최종 적용값 {n}개가 모두 같습니다.")
+    print("  이미 만든 덱과 시뮬레이션 결과의 폴더는 PDK 파일 [cell.DECK] 에 적혀 있고, 그대로 이어서 씁니다.\n"
+          "  추출·학습 결과는 새 폴더 work/<node>/<cell>/<PDK>/ 에 다시 만듭니다.")
     return pick_target(current, node, f"{plat}_{ver}")
 
 
