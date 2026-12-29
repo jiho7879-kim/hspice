@@ -1529,8 +1529,8 @@ if _QT:
                 self.refresh()
 
         # -- 기준 (TT / worst corner) ------------------------------------------------------
-        def _basis_toggle(self, row) -> None:
-            """[TT | Worst corner] 버튼. 세 탭에 하나씩 있고 서로 같이 움직인다."""
+        def _basis_toggle(self, row) -> List[Any]:
+            """[TT | Worst corner] 버튼. 탭마다 하나씩 있고 서로 같이 움직인다. → 만든 위젯 (숨길 때 쓴다)."""
             box = QW.QFrame()
             box.setObjectName("seg")
             bl = QW.QHBoxLayout(box)
@@ -1551,11 +1551,13 @@ if _QT:
             box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
             for b in (bt, bw):
                 b.setMinimumWidth(b.fontMetrics().horizontalAdvance(b.text()) + 30)
-            row.addWidget(_lab("기준"))
+            lab = _lab("기준")
+            row.addWidget(lab)
             row.addWidget(box)
             row.addSpacing(10)
             self.basis_btns.append((bt, bw))
             self._sync_basis()
+            return [lab, box]
 
         def _sync_basis(self) -> None:
             if not self.corner_sets:
@@ -2140,12 +2142,15 @@ if _QT:
             self.mp_box.setToolTip("corners.json 의 FFG / FSG / SSG / SFG 점을 box 로 그리고 각 점의 Vmin 을 씁니다")
             self.mp_box.setChecked(True)
             self.mp_box.toggled.connect(lambda *_: self._redraw_map())
-            self.mp_box.setEnabled(bool(self.corner_sets))
             row2.addWidget(self.mp_box)
+            row2.addSpacing(12)
+            self.mp_basis = self._basis_toggle(row2)
             row2.addStretch(1)
             for cb in (self.mp_x, self.mp_y):
-                cb.currentIndexChanged.connect(lambda *_: (self._map_range_defaults(), self._mark_map_stale()))
+                cb.currentIndexChanged.connect(lambda *_: (self._map_range_defaults(), self._sync_map_basis(),
+                                                         self._mark_map_stale()))
             self._map_range_defaults()
+            self._sync_map_basis()
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
             self.mp_result = _lab("", wrap=True)
@@ -2156,6 +2161,20 @@ if _QT:
             lay.addWidget(card, 1)
 
         MAP_WIDE = {"cn": (-100.0, 100.0), "pu": (-100.0, 100.0)}   # Vt shift 축은 외삽이어도 ±100 mV 까지
+
+        VT_AXES = ("cn", "sk", "pu")      # Vtsat 축 = Global corner 가 움직이는 축
+
+        def _vt_plane(self, xa: str, ya: str) -> bool:
+            """두 축이 모두 Vtsat: map 이 점별 Vmin 이고 corner 가 이 평면 위의 점이다 → 기준 선택 없음."""
+            return xa in self.VT_AXES and ya in self.VT_AXES
+
+        def _sync_map_basis(self) -> None:
+            """Vtsat 평면이면 corner box, 아니면 기준 (TT / Worst corner) 선택을 쓴다."""
+            vt = self._vt_plane(self.mp_x.currentText(), self.mp_y.currentText())
+            for w in self.mp_basis:
+                w.setVisible(not vt)
+            self.mp_box.setVisible(vt)
+            self.mp_box.setEnabled(bool(self.corner_sets))
 
         def _map_range_defaults(self) -> None:
             for key, (cb, lo_e, hi_e) in self.mp_rng.items():
@@ -2226,19 +2245,25 @@ if _QT:
             xs = np.linspace(*xr, n)
             ys = np.linspace(*yr, n)
             cond, z_t = self.cond(), self.z_target()
-            imp, basis = self.improve, "TT"       # Contour 는 기준 선택 없음 (map 은 항상 각 점 자체의 Vmin)
+            # Vtsat 평면은 항상 각 점 자체의 Vmin. 한 축이라도 Vtsat 이 아니면 고른 기준 (TT / Worst corner)
+            bm, imp, basis = self._by_mode(), self.improve, self._basis_text()
+            if self._vt_plane(xa, ya):
+                bm, basis = None, "TT"
             sets = dict(self.corner_sets)
             rows = n * n * len(self.engine.slots)
 
             def work(p):
-                # map 은 기준(TT / Worst)과 상관없이 '그 (x, y) 점 자체' 의 Vmin. corner box 점의 값(= 그 corner 의
+                # Vtsat 평면의 map 은 기준(TT / Worst)과 상관없이 '그 (x, y) 점 자체' 의 Vmin. corner box 점의 값(= 그 corner 의
                 # Vtsat 으로 구한 cn, pu 에서 예측한 Vmin)과 같은 점·같은 계산이라 색과 숫자가 맞는다.
                 # (예전 Worst map 은 각 점을 TT 로 보고 worst corner 만큼 한 번 더 옮긴 값이라 box 위에서 corner 가
                 #  두 번 적용되어 색이 숫자보다 훨씬 나빴다.)
+                # 그 밖의 평면에서 Worst 기준이면 각 점을 TT 로 보고 worst corner 로 옮긴 Vmin (단일축, Assist 와 같은 정의).
                 both = self.engine.has_correction() and self.engine.corr_mode != "off"
-                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, (lambda f: p(f / 2)) if both else p)
+                res = self.engine.plane(cond, xa, xs, ya, ys, z_t, (lambda f: p(f / 2)) if both else p,
+                                        by_mode=bm, improve_pct=imp)
                 # 보정을 쓰는 중이면 보정 전 평면도 계산해 목표선을 점선으로 겹친다 (보정 영향 비교)
-                raw = self.engine.plane_uncorrected(cond, xa, xs, ya, ys, z_t, lambda f: p(0.5 + f / 2)) \
+                raw = self.engine.plane_uncorrected(cond, xa, xs, ya, ys, z_t, lambda f: p(0.5 + f / 2),
+                                                    by_mode=bm, improve_pct=imp) \
                     if both else None
                 cr = self.engine.corner_vmin(cond, sets, imp, z_t) if sets else None
                 return res, cr, raw
@@ -2282,8 +2307,9 @@ if _QT:
                 title = f"{self.engine.slots[key].title} Vmin"
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
-            if basis != "TT":
-                title = title + "  [★ 숫자 = worst corner: read FSG / write SFG]"
+            vt = self._vt_plane(xa, ya)
+            if not vt:
+                title += "   [TT]" if basis == "TT" else "   [worst corner: read FSG / write SFG]"
             self.last["map_V"] = (key, V)          # 지금 그린 값 (색) — 검증용
             # 절대 Vt: corners.json 의 TT Vtsat 을 더해 그린다 (계산은 shift 그대로)
             ref = self._tt_abs() if (self.mp_abs.isEnabled() and self.mp_abs.isChecked()) else {}
@@ -2353,8 +2379,7 @@ if _QT:
                     self.mp_result.setVisible(False)       # 그림 위 설명 없음 (요약 수치는 CSV 에)
                 self.last["map_stats"] = {"area_ok": float(frac), "slope_med": float(np.median(gm[near])) if near.any()
                                           else float("nan")}
-            self.mp_box.setEnabled(cr is not None)
-            if cr is not None and self.mp_box.isChecked():
+            if vt and cr is not None and self.mp_box.isChecked():
                 handles += self._corner_boxes(ax, key, xa, ya, cond, cr, sets, imp, ox, oy, grid=(xs, ys, V),
                                               basis=basis)
             ax.plot([cond[xa] + ox], [cond[ya] + oy], marker="*", ms=15, color="white", mec=C["text"], mew=1.2, zorder=5)
@@ -2362,18 +2387,12 @@ if _QT:
             sv = float(RegularGridInterpolator((ys, xs), V, bounds_error=False, fill_value=np.nan)(
                 [[cond[ya], cond[xa]]])[0])
             stxt = f"{sv:.3f}" if np.isfinite(sv) else ""
-            if basis != "TT" and cr is not None:
-                # Worst 기준: ★ 옆에 worst corner (read FSG / write SFG) 의 Vmin. 그 값은 box 의 그 corner 점 색과 같다.
-                ws = [n for n in self.engine.slots if key in ("__chip__", n)]
-                wv = [cr["vmin"][n][cr["names"].index(cr["worst_of"][n])] for n in ws]
-                w = np.nan if any(np.isnan(wv)) else max(wv)
-                stxt = (f"TT {stxt}  /  worst " + (f"{w:.3f}" if np.isfinite(w) else "fail")) if stxt else ""
             if stxt:
                 ax.annotate(stxt, (cond[xa] + ox, cond[ya] + oy), xytext=(8, -12), textcoords="offset points",
                             fontsize=8, fontweight="bold", color=C["text"], zorder=6, annotation_clip=True,
                             bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=C["border"], alpha=0.9))
             handles.append(Line2D([], [], marker="*", ms=10, color="white", mec=C["text"], lw=0,
-                                  label="현재 조건 (TT)" if cr is not None else "현재 조건"))
+                                  label="현재 조건 (TT)" if cr is not None and basis == "TT" else "현재 조건"))
             lax.legend(handles=handles, loc="center left", frameon=True, facecolor="white", framealpha=0.95,
                        edgecolor=C["border"], borderaxespad=0.0)
             rs = self._tt_abs_set() or {}
@@ -3548,8 +3567,8 @@ if _QT:
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             g["비고"] = self._flags(cols, (XX.ravel() < txl - 1e-9) | (XX.ravel() > txh + 1e-9) |
                                   (YY.ravel() < tyl - 1e-9) | (YY.ravel() > tyh + 1e-9))
-            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={"목표 z": round(z_t, 4)}))]
-            _basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
+            basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
+            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={"목표 z": round(z_t, 4), "기준": basis}))]
             n_c = 0
             if cr is not None:
                 # 모드마다 자기 corner 파일의 점 (화면 box 와 같은 점·같은 값)

@@ -276,7 +276,7 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
 - Global corner: `work_dir/00c_corners/corners.json` (00c 단계가 25°C 에서 뽑은 TT 대비 FFG/SSG/FSG/SFG 의
   Vtsat 차이, cn·sk·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
   Global 개선 % 만큼 corner 가 TT 쪽으로 줄어든다 (offset × (1 − 개선%)).
-- 기준 [TT | Worst corner]: 현재 조건 Vmin, 단일축 탭 안에서 고른다 (두 탭이 같이 바뀜). Contour 는 기준 선택 없이 [Global corner box 표시] 만 켜고 끈다.
+- 기준 [TT | Worst corner]: 현재 조건 Vmin, 단일축 탭 안에서 고른다 (두 탭이 같이 바뀜). Contour 는 X / Y 중 하나라도 Vtsat 축(cn, sk, pu)이 아닐 때만 고를 수 있다.
   Worst corner = 왼쪽 조건을 TT 로 보고 read 는 FSG, write 는 SFG corner 점의 Vmin. corner 오프셋(cn, sk, pu)은
   기본은 `00c_corners/corners.json` (25 °C) 하나를 모든 mode 에 쓴다 (예전 T125/, Tm40/ 가 있어도 무시).
   노드 설정 `corners.per_temperature: true` 로 열면 (`--config` 또는 [설정 JSON 에서 찾기]) 모델 온도와 같은
@@ -300,9 +300,11 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
     heatmap. 기준 [TT | Worst corner], 보기 Vmin(모드 max) 또는 모드 하나, WLUD 하한·NBL 상한 입력,
     셀 Vmin(mV) 표시, CSV (격자별 Vmin + pass). 목표만 바꾸면 다시 계산 없이 다시 그린다.
   - Contour: 두 축 평면의 Vmin contour 와 목표 Vmin 경계, 모드별 한계선, 만족 면적, ★(TT) 주위 corner box.
-    map 은 기준(TT / Worst)과 상관없이 각 점 자체의 Vmin 이다. corner box 숫자(그 corner Vtsat 으로 구한
+    두 축이 모두 Vtsat(cn, sk, pu)이면 map 은 기준(TT / Worst)과 상관없이 각 점 자체의 Vmin 이다. corner box 숫자(그 corner Vtsat 으로 구한
     cn, pu 점에서 예측한 Vmin, corner 표와 같은 값)가 그 점의 색과 같다 (자동 테스트로 5 mV 안 확인).
-    Contour 에는 기준(TT / Worst) 선택이 없다. corners.json 이 있으면 [Global corner box 표시] 로 box 만 켜고 끈다.
+    이때는 기준 선택 대신 [Global corner box 표시] 로 box 를 켜고 끈다.
+    한 축이라도 Vtsat 이 아니면 기준 [TT | Worst corner] 를 골라 각 점의 TT Vmin 또는 worst corner Vmin 으로 그린다 (box 없음).
+    한 축만 Vtsat 이면 그 축 값은 TT Vtsat 이고, Worst 는 거기서 corner 만큼 더 옮긴 점의 Vmin (단일축 Worst 와 같은 값).
     색은 Vop 범위(예: 0.4~0.8 V) 고정, 넘는 곳은 조금 더 진한 색. 학습 범위 밖도 외삽값으로 채운다 (경계 표시 없음).
     학습 범위 밖 칸만 그림에서 살짝 smoothing (평면 추세 유지, 범위 안 격자값·corner 숫자·CSV 값은 그대로).
     그릴 때만 범위 밖 값을 경계 ±50 mV 로 누르고, 추정 못 한 점은 이웃 값으로 메운 뒤 4배 격자로 bicubic 보간한다
