@@ -539,9 +539,10 @@ def m_sim(c: str, cfg) -> None:
     if v:
         a += ["--version", v]
     run("00s_simulate.py", a + ["--dry-run"])
-    i = choose("어떻게 할까요?", ["결과가 없는 덱만 제출 (결과 있음·실행 중은 건너뜀)", "결과가 있는 덱까지 전부 다시 제출",
-                            "결과가 없는 덱 + 상태 모르는 덱 제출 (도는 job 이 없는 것을 확인했을 때)",
-                            "제출하지 않고 끝난 job 의 부산물만 삭제"], default=0, back="취소")
+    i = choose("어떻게 할까요? (제출한 뒤 모든 job 이 끝날 때까지 RUN/PEND 를 집계하면서 끝난 덱의 부산물을 계속 지웁니다)",
+               ["결과가 없는 덱만 제출 (결과 있음은 건너뛰고, 실행 중인 job 은 이어서 관리)", "결과가 있는 덱까지 전부 다시 제출",
+                "결과가 없는 덱 + 상태 모르는 덱 제출 (도는 job 이 없는 것을 확인했을 때)",
+                "제출하지 않고 끝난 job 의 부산물만 삭제"], default=0, back="취소")
     if i < 0:
         return
     if i == 3:
@@ -550,9 +551,24 @@ def m_sim(c: str, cfg) -> None:
             run("00s_simulate.py", a + ["--clean"])
         return
     a += [[], ["--redo"], ["--resubmit"]][i]
-    if yes("끝날 때까지 기다리면서 끝난 job 의 부산물(.out .log .pvadir 등)을 지울까요?", True):
-        a.append("--wait")
-    run("00s_simulate.py", a)
+    if len(TARGETS) < 2 or TARGETS[0] != c or "--dir" in a:
+        run_one("00s_simulate.py", a)
+        return
+    # 여러 cell: 전부 제출한 뒤 한꺼번에 기다린다 (앞 cell 이 끝날 때까지 다음 cell 제출이 밀리지 않게)
+    sim = _sim()
+    items = []
+    for t, g in load_all(c):
+        print(f"\n##### {t}")
+        b = [t if x == c else x for x in a]
+        if run_one("00s_simulate.py", b + ["--no-wait"] + _clean_also(items)) == 130:
+            return
+        k = b.index("--target") + 1
+        modes = list(g["modes"]) if "--mode" not in b or b[b.index("--mode") + 1] == "all" else [b[b.index("--mode") + 1]]
+        items.append((t, g, sim.target_dirs(g, b[k], modes)))
+    try:
+        wait_many(items)
+    except KeyboardInterrupt:
+        print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 같은 메뉴를 다시 실행하면 이어서 관리합니다.")
 
 
 def m_extract(c: str, cfg) -> None:
@@ -691,31 +707,51 @@ def _status_one(c: str, cfg) -> None:
             print(f"  · {m} 덱 폴더 {d}\n      {sim.status_line(sim.make_tracker(cfg, [d]).classify())}")
 
 
-def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:
-    """모든 job 이 끝날 때까지 기다리면서 끝난 덱의 부산물을 지운다. → True 면 다음 단계로.
-    일부가 kill 되어도 나머지는 끝까지 기다리고, 그 뒤에 결과가 없는 덱을 어떻게 할지 묻는다."""
+def _sim():
     import importlib
-    sim = importlib.import_module("00s_simulate")
-    every = ask("결과 확인 간격 (초)", 300, int)
-    stall_min = ask("(job 상태를 알 수 없을 때) 결과가 이 시간(분) 동안 안 늘면 물어보기", 60, int)
-    tr = sim.make_tracker(cfg, dirs)
+    return importlib.import_module("00s_simulate")
+
+
+def _clean_also(items) -> List[str]:
+    """먼저 제출한 cell 들: 다음 cell 을 제출하는 동안에도 부산물을 정리하게 한다."""
+    return [x for t, _, _ in items for x in ("--clean-also", t)]
+
+
+def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:
+    return wait_many([(cfg_path or cfg["_path"], cfg, dirs)])
+
+
+def wait_many(items) -> bool:
+    """items = [(설정, cfg, 덱 폴더들)]. 모든 job 이 끝날 때까지 전부 한꺼번에 집계하면서 끝난 덱의 부산물을 지운다.
+    → True 면 다음 단계로. 일부가 kill 되어도 나머지는 끝까지 기다리고, 그 뒤에 결과가 없는 덱을 어떻게 할지 묻는다."""
+    from core.jobs import Group
+    sim = _sim()
+    every = min(sim.poll_sec(g.get("simulate")) for _, g, _ in items)
     while True:
-        cl = sim.wait(tr, every, stall_min)
+        tr = Group([sim.make_tracker(g, dirs) for _, g, dirs in items])     # 새 제출 기록을 읽는다
+        cl = sim.wait(tr, every)
         sim.print_clean(tr)
-        left = sum(len(cl[k]) for k in ("failed", "changed", "unknown", "new"))
-        if not left:
+        lack = {p.parent.resolve() for k in ("failed", "changed", "unknown", "new") for p in cl[k]}
+        if not lack:
             return bool(cl["done"])
         sim.print_status(cl)
+        left = sum(len(cl[k]) for k in ("failed", "changed", "unknown", "new"))
         i = choose(f"도는 job 이 없는데 결과가 없는 덱이 {left}개 있습니다",
-                   ["결과가 없는 덱만 다시 제출하고 계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)",
+                   ["결과가 없는 덱만 다시 제출하고 계속 관리하기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)",
                     "여기서 멈추기"], default=0)
         if i != 0:
             return i == 1
-        args = ["--config", cfg_path or cfg["_path"]] + (["--resubmit"] if cl["unknown"] else [])
-        for d in dirs:
-            args += ["--dir", str(d)]
-        run_one("00s_simulate.py", args)        # 폴더를 직접 주므로 대상마다 반복하지 않는다 (두 번 제출 방지)
-        tr = sim.make_tracker(cfg, dirs)        # 새 제출 기록을 읽는다
+        sent = []
+        for t, g, dirs in items:
+            again = [d for d in dirs if Path(d).resolve() in lack]
+            if not again:
+                continue
+            args = ["--config", t, "--no-wait"] + (["--resubmit"] if cl["unknown"] else []) + _clean_also(sent)
+            for d in again:
+                args += ["--dir", str(d)]
+            if run_one("00s_simulate.py", args) == 130:     # 폴더를 직접 주므로 대상마다 반복하지 않는다
+                return False
+            sent.append((t, g, dirs))
 
 
 def m_all(c: str, cfg) -> None:
@@ -723,7 +759,7 @@ def m_all(c: str, cfg) -> None:
     from core.pipeline import build_plan, corners_enabled
     pairs = [(c, cfg)] if len(TARGETS) < 2 or TARGETS[0] != c else load_all(c)
     many = len(pairs) > 1
-    todo = []
+    todo, finished = [], []
     print("\n진행 순서와 상태 (✓ 끝남, ○ 할 일)")
     for t, g in pairs:
         if many:
@@ -737,8 +773,15 @@ def m_all(c: str, cfg) -> None:
             print(f"    {'✓' if ok else '○'} {s.label}")
             if not ok:
                 todo.append((t, g, s))
+            elif s.sim_dirs:
+                finished.append((t, g, s.sim_dirs))
         if not corners_enabled(g):
             print("  (설정에 corners.template 파일이 없어 corner 단계는 뺐습니다)")
+    if finished:              # 지난번에 기다리다 멈춘 뒤 끝난 job 의 부산물
+        from core.jobs import Group
+        old = Group([_sim().make_tracker(g, dirs) for _, g, dirs in finished])
+        _sim().check(old)
+        _sim().print_clean(old)
     if not todo:
         print("\n모든 단계가 끝나 있습니다. 다시 하려면 단계별 메뉴에서 실행하세요.")
         return
@@ -758,22 +801,24 @@ def m_all(c: str, cfg) -> None:
             return True
         print(f"\n'{lab}' 에서 멈췄습니다. 위 메시지를 확인하고 고친 뒤 다시 '남은 단계 한번에 진행'을 누르세요.")
         return False
-    for t, g, s in order[0] + order[1]:
+    for t, g, s in order[0]:
         if not step(t, s):
             return
-    # cell 마다 차례로 기다린다: 어떤 결과 파일을 남기고 어떤 부산물을 지울지는 그 cell 의 설정으로 정해진다
+    # 제출이 일부 실패해도 이미 낸 job 은 끝까지 관리한다. 못 낸 덱은 wait_many 가 끝에서 다시 낼지 묻는다
+    items = []
     for t, g, s in order[1]:
-        if s.done():
-            continue
-        if many:
-            print(f"\n=== 결과 기다리기: {t} ===")
-        try:
-            if not wait_sims(g, s.sim_dirs, t):
-                print("\n멈췄습니다. 시뮬레이션이 끝나면 다시 '남은 단계 한번에 진행'을 누르세요.")
-                return
-        except KeyboardInterrupt:
-            print("\n기다리기를 멈췄습니다. 시뮬레이션이 끝나면 다시 '남은 단계 한번에 진행'을 누르세요.")
+        print(f"\n=== {s.group}: {t + ' · ' if many else ''}{s.label} ===")
+        if run_one(s.script, s.args + _clean_also(items)) == 130:
+            print("\n멈췄습니다. 이미 제출한 job 은 계속 돕니다. 다시 '남은 단계 한번에 진행'을 누르면 이어서 관리합니다.")
             return
+        items.append((t, g, s.sim_dirs))
+    try:
+        if items and not wait_many(items):
+            print("\n멈췄습니다. 다시 '남은 단계 한번에 진행'을 누르면 이어서 합니다.")
+            return
+    except KeyboardInterrupt:
+        print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 다시 '남은 단계 한번에 진행'을 누르면 이어서 관리합니다.")
+        return
     for t, g, s in order[2]:
         if not step(t, s):
             return

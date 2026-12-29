@@ -22,7 +22,10 @@ target (덱 폴더):
 잘린 것, 제출 뒤 덱 내용이 바뀐 것, 아직 안 낸 것)만 제출한다. 상태 판정 순서는 core/jobs.py 맨 위 설명.
 제출 기록은 덱 폴더의 .vminkit_jobs.jsonl, 로그는 work_dir/00s_simulate/run_<시각>.log
 
-    --status     제출하지 않고 상태만 보기          --wait      끝날 때까지 기다리면서 부산물 정리
+제출한 뒤에는 모든 job 이 끝날 때까지 RUN/PEND 를 집계하면서, 끝난 덱의 부산물을 그때그때 지운다. 중간에 멈췄으면
+같은 명령을 다시 실행한다: 도는 job 은 그대로 이어서 관리한다. (터미널을 닫아도 계속하려면 tmux 나 nohup 안에서 실행)
+
+    --status     제출하지 않고 상태만 보기          --no-wait   제출만 하고 바로 끝내기
     --clean      제출하지 않고 부산물만 정리        --dry-run   제출할 명령 / 지울 파일만 보기
     --redo       결과가 있는 덱도 전부 다시 제출 (도는 job 은 제외)
     --resubmit   상태를 알 수 없는 덱도 다시 제출
@@ -38,7 +41,7 @@ target (덱 폴더):
     "command": "primesim_sub -spice -v {version} -short -i {deck} -o {out}",
     "version": null,
     "jobs": 8,                        동시에 실행할 primesim_sub 개수
-    "poll_sec": 60,                   --wait 의 확인 간격
+    "poll_sec": 60,                   job 상태 확인과 부산물 정리 간격 (초)
     "cleanup": {"enabled": true, "keep": ["*.lis"]}      정리 끄기 / 추가로 남길 파일
   }
 """
@@ -64,7 +67,7 @@ STEP_DIR = "00s_simulate"
 DEFAULT_VERSION = "2024.09-SP1-3"
 DEFAULT_COMMAND = "primesim_sub -spice -v {version} -short -i {deck} -o {out}"
 VERSION_RE = re.compile(r"PrimeSim\s+HSPICE\s*:\s*(\S+)", re.IGNORECASE)
-CLEAN_EVERY = 300                    # 제출하는 동안 부산물을 정리하는 간격 (초)
+POLL_SEC = 60                        # job 상태 확인과 부산물 정리 간격 (초). simulate.poll_sec
 MAX_SUBMIT_FAIL = 5                  # 제출이 이만큼 잇달아 실패하면 멈춤
 
 
@@ -142,7 +145,12 @@ def make_tracker(cfg: Dict[str, Any], dirs: List[Path], pattern: Optional[str] =
     return tr
 
 
-def check(tr: J.Tracker) -> Dict[str, Any]:
+def all_dirs_tracker(cfg: Dict[str, Any]) -> J.Tracker:
+    """이 설정의 덱 폴더 전부 (학습 · Vtsat · corner MC)."""
+    return make_tracker(cfg, [Path(d) for d in result_specs(cfg) if Path(d).is_dir()])
+
+
+def check(tr: Any) -> Dict[str, Any]:
     """상태 확인 + (켜져 있으면) 끝난 덱의 부산물 정리."""
     cl = tr.classify()
     if tr.clean_on:
@@ -194,7 +202,9 @@ def build_cmd(template: str, version: str, deck: Path) -> List[str]:
 
 
 def run(tr: J.Tracker, version: str, template: str, redo: bool, dry: bool, jobs: int,
-        log_path: Optional[Path], resubmit: bool = False) -> Dict[str, int]:
+        log_path: Optional[Path], resubmit: bool = False,
+        also: Optional[List[J.Tracker]] = None) -> Dict[str, int]:
+    """also: 먼저 제출해 둔 다른 cell. 이 cell 을 제출하는 동안에도 끝난 것부터 정리한다."""
     for d in tr.missing:
         print(f"  [주의] 폴더가 없습니다: {d}")
     print("  덱 상태 확인 중 (처음 한 번은 결과 파일을 모두 읽어서 오래 걸릴 수 있음)")
@@ -276,13 +286,18 @@ def run(tr: J.Tracker, version: str, template: str, redo: bool, dry: bool, jobs:
                         stop.set()
                 if (i + 1) % step == 0:
                     print(f"  제출 {i + 1}/{len(todo)} ({time.time() - t0:.0f}s)", flush=True)
-                if tr.clean_on and time.time() - last > CLEAN_EVERY:     # 제출이 오래 걸리면 그동안 끝난 것부터 정리
+                if tr.clean_on and time.time() - last > poll_sec(tr.sc):     # 제출이 오래 걸리면 그동안 끝난 것부터 정리
                     t2 = tr.reopen()
                     print("  " + status_line(t2.classify()), flush=True)
                     for q in todo:
                         if q not in seen:
                             t2.state[q] = "active"      # 지금 막 제출되는 중일 수 있으니 건드리지 않는다
                     t2.clean()
+                    for o in also or []:
+                        o = o.reopen()
+                        o.classify()
+                        o.clean()
+                        t2.freed = [t2.freed[0] + o.freed[0], t2.freed[1] + o.freed[1]]
                     tr.freed = [tr.freed[0] + t2.freed[0], tr.freed[1] + t2.freed[1]]
                     last = time.time()
         except BaseException:
@@ -296,11 +311,15 @@ def run(tr: J.Tracker, version: str, template: str, redo: bool, dry: bool, jobs:
     return stats
 
 
-def wait(tr: J.Tracker, poll: float, stall_min: float = 60) -> Dict[str, Any]:
+def poll_sec(sc: Dict[str, Any]) -> float:
+    return float((sc or {}).get("poll_sec", POLL_SEC))
+
+
+def wait(tr: Any, poll: float, stall_min: float = 60) -> Dict[str, Any]:
     """도는 job 이 없어질 때까지 기다리면서 끝난 덱의 부산물을 지운다. 일부가 kill 되어도 나머지는 끝까지 기다린다."""
     print(f"결과를 기다리면서 끝난 덱의 부산물을 정리합니다 ({poll:g}초마다 확인). Ctrl+C 로 멈춰도 job 은 계속 돕니다."
           if tr.clean_on else f"결과를 기다립니다 ({poll:g}초마다 확인). Ctrl+C 로 멈춰도 job 은 계속 돕니다.")
-    prev, t_change, again = "", time.time(), False
+    prev, t_change, again, settle = "", time.time(), False, 0.0
     while True:
         cl = check(tr)
         line = status_line(cl)
@@ -309,6 +328,14 @@ def wait(tr: J.Tracker, poll: float, stall_min: float = 60) -> Dict[str, Any]:
                   + (f" · 정리 {J.human(tr.freed[1])}" if tr.freed[0] else ""), flush=True)
             prev, t_change = line, time.time()
         if not cl["active"]:
+            if tr.clean_on and tr.unsettled and not cl["unknown"]:
+                if not settle:                  # LSF 로 종료를 확인 못 한 덱: 파일이 더 안 바뀌는 것을 보고 정리
+                    settle = time.time()
+                    print(f"  결과는 있지만 job 종료를 확인하지 못한 덱 {tr.unsettled}개: 파일이 {J.QUIET_SEC // 60}분 동안 "
+                          "그대로면 정리합니다.", flush=True)
+                if time.time() - settle < J.QUIET_SEC + 2 * poll:
+                    time.sleep(poll)
+                    continue
             if not cl["unknown"] and not cl["failed"]:
                 return cl
             if not cl["unknown"] or time.time() - t_change > stall_min * 60:
@@ -332,7 +359,10 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--redo", action="store_true", help="결과가 있어도 다시 제출 (도는 job 은 제외)")
     ap.add_argument("--resubmit", action="store_true", help="상태를 알 수 없는 덱도 다시 제출")
     ap.add_argument("--resubmit-failed", action="store_true", help=argparse.SUPPRESS)   # 이제 기본 동작
-    ap.add_argument("--wait", action="store_true", help="끝날 때까지 기다리면서 끝난 덱의 부산물 정리")
+    ap.add_argument("--no-wait", action="store_true", help="제출만 하고 끝내기 (기본: 끝날 때까지 집계하며 부산물 정리)")
+    ap.add_argument("--wait", action="store_true", help=argparse.SUPPRESS)              # 이제 기본 동작
+    ap.add_argument("--clean-also", action="append", default=[], metavar="CONFIG",
+                    help="제출하는 동안 이 설정의 덱 폴더도 같이 정리 (여러 cell 을 차례로 제출할 때)")
     ap.add_argument("--clean", action="store_true", help="제출하지 않고 끝난 덱의 부산물만 정리 (--dry-run 이면 목록만)")
     ap.add_argument("--no-clean", action="store_true", help="부산물을 지우지 않음")
     ap.add_argument("--status", action="store_true", help="제출하지 않고 덱 상태(결과/대기·실행/실패)만 보기")
@@ -378,15 +408,16 @@ def main(argv: Optional[List[str]] = None) -> None:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"run_{time.strftime('%Y%m%d_%H%M%S')}.log"
     st = run(tr, ver, sc.get("command") or DEFAULT_COMMAND, a.redo, a.dry_run,
-             a.jobs or int(sc.get("jobs", 8)), log_path, a.resubmit)
+             a.jobs or int(sc.get("jobs", 8)), log_path, a.resubmit,
+             [all_dirs_tracker(load_config(x)) for x in a.clean_also])
     if a.dry_run:
         return
     print(f"제출 {st['submitted']}, 제출 실패 {st['failed']}, 건너뜀(결과 있음) {st['skipped']}, "
           f"이미 대기/실행 중 {st['waiting']}  로그 {log_path}")
     bad = st["failed"]
-    if a.wait:
+    if not a.no_wait:
         try:
-            cl = wait(tr, float(sc.get("poll_sec", 60)))
+            cl = wait(tr, poll_sec(sc))
         except KeyboardInterrupt:
             print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 같은 명령을 다시 실행하면 이어서 봅니다.")
             sys.exit(130)

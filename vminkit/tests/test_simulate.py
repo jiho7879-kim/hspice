@@ -27,6 +27,7 @@ if [ -f "$STATE/refuse" ]; then echo "queue closed"; exit 1; fi
 if [ -f "$STATE/noid" ]; then echo "submitted ok"; echo "- $deck" >> "$STATE/subs"; exit 0; fi
 n=$(mktemp -u "$STATE/jXXXXXX"); id=$(printf '%s' "$deck $n" | cksum | cut -d' ' -f1)
 echo "$id $deck" >> "$STATE/subs"; echo RUN > "$STATE/job.$id"
+[ -f "$STATE/hook" ] && sh "$STATE/hook" "$deck"
 echo "Job <$id> is submitted to queue <pss_short>."
 '''
 # 가짜 bjobs: job.<id> 파일의 상태. down 이면 LSF 오류, old 면 -o 옵션을 모르는 옛 LSF, 다른 큐(OTHER)는 -q 로 안 보임
@@ -83,7 +84,8 @@ class Lab:
 
     def go(self, *args):
         try:
-            sim.main(["--config", str(self.cp), "--dir", str(self.d)] + list(args))
+            sim.main(["--config", str(self.cp), "--dir", str(self.d)] + ([] if "--wait" in args else ["--no-wait"])
+                     + [x for x in args if x != "--wait"])      # --wait 를 뺀 것이 기본 동작 = 끝까지 관리
             return 0
         except SystemExit as e:
             return e.code
@@ -276,6 +278,71 @@ def waiting(L):
     assert L.left("C") == [".in", ".md0"] and ".log" in L.left("A")
 
 
+def clean_while_submitting(L):
+    """제출이 끝나기 전에도, 먼저 끝난 덱과 먼저 제출한 다른 cell 의 부산물을 지운다."""
+    d1, d2 = L.d, L.tmp / "decks2"
+    d2.mkdir()
+    cfg = json.loads(L.cp.read_text())
+    cfg["modes"]["read"]["deck_out_dir"] = str(d2)
+    cp2 = L.tmp / "node2.json"
+    cp2.write_text(json.dumps(cfg))
+    L.deck("P")
+    L.go()
+    for n in "ABCDEF":
+        (d2 / f"{n}.in").write_text("* one\n.op\n")
+    (L.tmp / "t.md0").write_text(table(N))
+    (L.tmp / "hook").write_text(f"""case "$1" in
+B.in) for x in {d1}/P {d2}/A; do cp {L.tmp}/t.md0 $x.md0; echo x > $x.log; done
+      for i in $(grep -E ' (P|A).in' {L.tmp}/subs | cut -d' ' -f1); do echo DONE > {L.tmp}/job.$i; done;;
+F.in) ls {d1} {d2} > {L.tmp}/seen;;
+*) sleep 0.1;; esac
+""")
+    sim.main(["--config", str(cp2), "--dir", str(d2), "--jobs", "1", "--no-wait", "--clean-also", str(L.cp)])
+    seen = (L.tmp / "seen").read_text().split()
+    assert "P.md0" in seen and "A.md0" in seen and "P.log" not in seen and "A.log" not in seen, seen
+    assert sorted(x.name for x in d2.glob("*.in")) == [f"{n}.in" for n in "ABCDEF"]
+
+
+def many_cells(L):
+    """start.py: 여러 cell 을 모두 제출한 뒤 한꺼번에 집계·정리하고, 결과 없는 것만 다시 낸다."""
+    import start
+    L.deck("A", "B")
+    d1, d2 = L.d, L.tmp / "decks2"
+    d2.mkdir()
+    cfg = json.loads(L.cp.read_text())
+    cfg["modes"]["read"]["deck_out_dir"] = str(d2)
+    cp2 = L.tmp / "node2.json"
+    cp2.write_text(json.dumps(cfg))
+    c2 = sim.load_config(str(cp2))
+    L.go()
+    L.d = d2
+    L.deck("X", "Y")
+    sim.main(["--config", str(cp2), "--target", "decks", "--mode", "read", "--no-wait", "--clean-also", str(L.cp)])
+
+    def on(d, *a, **k):
+        L.d = d
+        L.finish(*a, **k)
+    seen = []
+    plan = [lambda: on(d2, "X"), lambda: on(d1, "A"), lambda: on(d1, "B", "EXIT", rows=None), lambda: on(d2, "Y"),
+            lambda: None, lambda: on(d1, "B")]
+
+    def tick(_):
+        plan.pop(0)()
+        seen.append((".log" in os.listdir(d2) or (d2 / "X.log").exists(), (d1 / "A.log").exists()))
+    sim.time = SimpleNamespace(time=time.time, strftime=time.strftime, sleep=tick)
+    real = start.choose
+    asked = []
+    start.choose = lambda t, *a, **k: (asked.append(t), 0)[1]
+    n = len(L.subs())
+    try:
+        assert start.wait_many([(str(L.cp), L.cfg, [d1]), (str(cp2), c2, [d2])])
+    finally:
+        sim.time, start.choose = time, real
+    assert len(asked) == 1 and "1개" in asked[0] and L.subs()[n:] == ["B"]
+    assert seen[1] == (False, True) and seen[2] == (False, False)       # 두 cell 모두 끝나는 대로 정리
+    assert not plan and not (d1 / "B.log").exists() and not (d2 / "Y.log").exists()
+
+
 def old_folder(L):
     """예전 버전으로 돌린 폴더: 결과가 있으면 다시 내지 않는다. 실제 표본 수가 monte 값과 달라도."""
     names = [f"T{i}" for i in range(6)]
@@ -296,7 +363,8 @@ def old_folder(L):
 
 
 def main():
-    for fn in (rerun_only_missing, run_pend_tally, deck_changed, cleanup, lsf_trouble, submit_trouble, waiting, old_folder):
+    for fn in (rerun_only_missing, run_pend_tally, deck_changed, cleanup, lsf_trouble, submit_trouble, waiting,
+               clean_while_submitting, many_cells, old_folder):
         lab(fn)
     assert J.parse_job_ids("Job <12[1-4]> is submitted\njob id: 34") == ["12", "34"]
     print("OK test_simulate")

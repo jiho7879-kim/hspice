@@ -350,6 +350,8 @@ class Tracker:
         self.folders = [Folder(d, pattern, res.get(k)) for k, d in uniq.items()]
         self._gone: Set[str] = set()
         self._cleaned: Set[Path] = set()
+        self._over: Set[Path] = set()                # JOBID 직접 조회로 종료를 확인한 덱
+        self.unsettled = 0                           # 끝난 것이 확실하지 않아 아직 정리하지 못한 덱 수
         self.freed = [0, 0]                          # 지운 개수, 바이트
         self.odd_dirs: Set[str] = set()
 
@@ -402,6 +404,8 @@ class Tracker:
                         self.state[p] = "changed"
                         continue
                     self.state[p] = "done"
+                    if wait_ids[p] and now - max(x["mtime"] for x in res) / 1e9 < QUIET_SEC:
+                        ask.append((f, p, wait_ids[p]))     # 다른 큐에서 아직 도는 중일 수 있음
                     if not r.get("sha"):
                         ds = f._stat(p.name)
                         if ds and ds[1] <= max(x["mtime"] for x in res):
@@ -422,8 +426,12 @@ class Tracker:
         for _, p, js in ask:
             s = [set() if j in self._gone else ans.get(j) for j in js]
             live = set().union(*(x for x in s if x))
-            self.state[p] = ("active" if live - ENDED
-                             else "unknown" if any(x is None for x in s) else "failed")
+            unsure = any(x is None for x in s)
+            if self.state.get(p) == "done" and not live - ENDED:
+                if not unsure:
+                    self._over.add(p)
+                continue
+            self.state[p] = "active" if live - ENDED else "unknown" if unsure else "failed"
             if live - ENDED:
                 stat[p] = live_stat(live)
         for f in self.folders:
@@ -431,8 +439,8 @@ class Tracker:
                 out[self.state[p]].append(p)
         out["stat"] = tally({v} for v in stat.values())
         out["queue"] = tally((jobs or {}).values()) if asked else None
-        mine = {j for f in self.folders for p in f.decks for j in f.rec.get(p.name, {}).get("ids") or []}
-        out["others"] = sum(1 for j, s in (jobs or {}).items() if j not in mine and s - ENDED)
+        self.mine = {j for f in self.folders for p in f.decks for j in f.rec.get(p.name, {}).get("ids") or []}
+        out["others"] = sum(1 for j, s in (jobs or {}).items() if j not in self.mine and s - ENDED)
         out["notes"] = self.notes
         return out
 
@@ -470,12 +478,16 @@ class Tracker:
                 os.replace(a, b)
                 moved.append((a, b))
         self._cleaned.discard(p)
+        self._over.discard(p)
         return moved
 
     def record_submit(self, p: Path, ids: List[str]) -> bool:
         f = self.folder_of(p)
         self._gone -= set(ids)
-        return f.save(p.name, ids=ids, sub=True, t=time.time(), res={}, **self.key_fields(p))
+        # JOBID 없이 결과가 바로 있으면 primesim_sub 가 끝까지 기다렸다 돌아온 것 = job 은 이미 끝남
+        pats = [q.format(stem=p.stem) for q in f.patterns()] + [p.stem + ".md0", p.stem + ".mt0"]
+        sync = not ids and any((f.path / q).exists() for q in pats)
+        return f.save(p.name, ids=ids, sub=True, sync=sync, t=time.time(), res={}, **self.key_fields(p))
 
     def key_fields(self, p: Path) -> Dict[str, Any]:
         f = self.folder_of(p)
@@ -488,17 +500,21 @@ class Tracker:
         n = size = 0
         ex: List[str] = []
         now = time.time()
+        self.unsettled = 0
         for f in self.folders:
             states = [self.state.get(p) for p in f.decks]
             for p in f.decks:
                 if self.state.get(p) != "done" or p in self._cleaned:
                     continue
-                ids = f.rec.get(p.name, {}).get("ids") or []
-                over = bool(ids) and all(j in (self._jobs or {}) for j in ids)      # DONE/EXIT 를 확인함
+                r = f.rec.get(p.name, {})
+                ids = r.get("ids") or []
+                over = (p in self._over or bool(r.get("sync"))
+                        or bool(ids) and all(j in (self._jobs or {}) for j in ids))     # DONE/EXIT 를 확인함
                 files = f.files[p.name]
                 if not over:
                     ts = [s[1] for s in map(f._stat, files) if s]
                     if ts and now - max(ts) / 1e9 < QUIET_SEC:
+                        self.unsettled += 1
                         continue
                 for name in files:
                     if self._junk(f, p, name):
@@ -556,6 +572,37 @@ class Tracker:
             return 1, size
         except OSError:
             return 0, 0
+
+
+class Group:
+    """설정이 다른 Tracker 여러 개(cell 마다 하나)를 하나처럼 집계하고 정리한다. 무엇을 남길지는 각자의 설정을 따른다."""
+
+    def __init__(self, trackers: List[Tracker]):
+        self.trackers = trackers
+
+    clean_on = property(lambda self: any(t.clean_on for t in self.trackers))
+    unsettled = property(lambda self: sum(t.unsettled for t in self.trackers))
+    freed = property(lambda self: [sum(t.freed[i] for t in self.trackers) for i in (0, 1)])
+    odd_dirs = property(lambda self: set().union(*(t.odd_dirs for t in self.trackers)))
+
+    def classify(self) -> Dict[str, Any]:
+        cls = [t.classify() for t in self.trackers]
+        out: Dict[str, Any] = {k: [p for c in cls for p in c[k]] for k in STATES + ("old_result",)}
+        out["bjobs"] = all(c["bjobs"] for c in cls)
+        out["notes"] = [n for c in cls for n in c["notes"]]
+        out["stat"] = dict(sum((Counter(c["stat"]) for c in cls), Counter()))
+        jobs: Dict[str, Set[str]] = {}
+        for t in self.trackers:
+            jobs.update(t._jobs or {})
+        mine = set().union(*(t.mine for t in self.trackers))
+        out["queue"] = tally(jobs.values()) if jobs else None
+        out["others"] = sum(1 for j, s in jobs.items() if j not in mine and s - ENDED)
+        return out
+
+    def clean(self) -> None:
+        for t in self.trackers:
+            if t.clean_on:
+                t.clean()
 
 
 def human(n: float) -> str:

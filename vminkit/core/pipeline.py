@@ -115,7 +115,7 @@ def build_plan(cfg: Dict[str, Any], cfg_path: str) -> List[Step]:
         cl = tr.classify()
         return not any(cl[k] for k in cl if k in ("active", "failed", "changed", "unknown", "new"))
 
-    args = c[:]
+    args = c + ["--no-wait"]          # 기다리기와 부산물 정리는 start.py 가 모든 cell 을 제출한 뒤 한꺼번에 한다
     for d in uniq:
         args += ["--dir", str(d)]
     steps.append(Step("시뮬레이션", "PrimeSim 제출 + 결과 기다리기", "00s_simulate.py", args, sim_done, uniq))
