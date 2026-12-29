@@ -97,9 +97,11 @@ def main():
             assert (w / f).exists(), f
         assert all(s.done() for s in build_plan(conf, str(cp)))
         # 다시 누르면 할 일 없음, 제출 기록 덕분에 다시 내지 않음
-        n_sub = len((tmp / "sim" / ".vminkit_submitted").read_text().split())
-        assert n_sub == 40 * 5, n_sub
+        def n_sub():
+            return sum('"sub": true' in ln for ln in (tmp / "sim" / ".vminkit_jobs.jsonl").read_text().splitlines())
+        assert n_sub() == 40 * 5, n_sub()
         start.m_all(str(cp), conf)
+        assert n_sub() == 40 * 5, n_sub()
         assert not (w / "00c_corners" / "T125").exists()
         # per_temperature 면 125 °C 도
         conf["corners"]["per_temperature"] = True
