@@ -67,3 +67,7 @@ service/runs/
 # vminkit: 단계별 작업 결과 (데이터셋, 모델, 리포트) -- 사내 데이터라 커밋하지 않음
 work/
 !vminkit/requirements-py38.txt
+
+# vminkit: 팀 설정(INI)과 공용 모델은 저장소에 넣지 않는다 (git pull 과 충돌하지 않게)
+vminkit/nodes/
+vminkit/models/

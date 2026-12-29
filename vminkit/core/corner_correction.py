@@ -181,6 +181,37 @@ def load_correction(path: str | Path) -> CornerCorrection:
     return st["obj"]
 
 
+def file_sha1(path: str | Path) -> str:
+    import hashlib
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for blk in iter(lambda: f.read(1 << 20), b""):
+            h.update(blk)
+    return h.hexdigest()
+
+
+def fitted_on(info: Dict[str, Any], model: Path) -> bool:
+    """이 보정이 model 로 만든 것인가. 폴더를 공용 폴더로 옮겨도 되도록 경로가 아니라 내용으로 비교한다."""
+    if info.get("model_sha1"):
+        try:
+            return info["model_sha1"] == file_sha1(model)
+        except OSError:
+            return False
+    m = str(info.get("model", ""))
+    if not m:
+        return True
+    # 내용 해시가 없는 예전 보정 파일: 같은 경로이거나, 원래 파일이 남아 있으면 내용이 같거나, 없으면 폴더 이름이 같으면
+    old = Path(m)
+    try:
+        if old.resolve() == model.resolve():
+            return True
+        if old.is_file():
+            return file_sha1(old) == file_sha1(model)
+    except OSError:
+        pass
+    return old.parent.name == model.parent.name
+
+
 def find_correction(model_path: str | Path, mode: str) -> Optional[Path]:
     """…/<work>/02_train/<mode>/model.pkl → …/<work>/00d_corner_mc/<mode>/correction.pkl (있으면)."""
     wd = Path(model_path).resolve().parent.parent.parent

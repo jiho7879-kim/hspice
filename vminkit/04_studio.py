@@ -1,7 +1,9 @@
 """4단계(활용): Vmin Studio — 학습된 read / write 모델로 Vmin 을 보는 GUI (PySide6).
 
-    python vminkit/04_studio.py                                        # 화면에서 모델 열기
-    python vminkit/04_studio.py --config vminkit/configs/my_node.json  # 그 노드의 02_train 모델 전부
+    python vminkit/04_studio.py                                        # 추천 모델(공용) / 내 모델(현재 폴더) 목록에서 고르기
+    python vminkit/04_studio.py --work /path/to/my_work                # 다른 작업 폴더의 모델을 목록에
+    python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1               # 현재 폴더 work/ 의 그 모델 바로 열기
+    python vminkit/04_studio.py --config vminkit/configs/my_node.json  # 예전 JSON 설정의 02_train 모델
     python vminkit/04_studio.py --model work/my_node/02_train/read_all/model.pkl work/.../write_all/model.pkl
 
 화면
@@ -115,14 +117,20 @@ QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {c['accent']};
 QLineEdit[bad="true"] {{ background: {c['warn_soft']}; border-color: {c['warn']}; color: {c['warn']}; }}
 QComboBox QAbstractItemView {{ background: {c['surface']}; border: 1px solid {c['border']};
                                selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
-QSlider {{ background: transparent; min-height: 22px; }}
-QSlider::groove:horizontal {{ height: 4px; background: {c['border']}; border-radius: 2px; }}
-QSlider::sub-page:horizontal {{ background: {c['accent']}; border-radius: 2px; }}
-QSlider::handle:horizontal {{ background: #FFFFFF; border: 2px solid {c['accent']}; width: 12px; height: 12px;
-                              margin: -6px 0; border-radius: 8px; }}
-QSlider::handle:horizontal:hover {{ background: {c['accent_soft']}; }}
-QSlider[bad="true"]::sub-page:horizontal {{ background: {c['warn']}; }}
-QSlider[bad="true"]::handle:horizontal {{ border-color: {c['warn']}; }}
+QFrame#cell {{ background: {c['bg']}; border: 1px solid {c['border']}; border-radius: 8px; }}
+QFrame#cell[state="changed"] {{ background: {c['accent_soft']}; }}
+QFrame#cell[state="bad"] {{ background: {c['warn_soft']}; border-color: {c['warn']}; }}
+QFrame#cell:hover, QFrame#cell[sel="true"] {{ border: 1px solid {c['accent']}; }}
+QFrame#cell[sel="true"] {{ border: 2px solid {c['accent']}; }}
+QFrame#cell QLineEdit {{ background: transparent; border: none; padding: 0; min-height: 20px; font-size: 11.5pt;
+    color: {c['muted']}; }}
+QFrame#cell[state="changed"] QLineEdit {{ color: {c['text']}; font-weight: 700; }}
+QFrame#cell[state="bad"] QLineEdit {{ color: {c['warn']}; font-weight: 700; }}
+QFrame#cellbox {{ background: {c['bg']}; border: none; border-radius: 10px; }}
+QPushButton#step {{ padding: 0; min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; }}
+QLabel#sidehead {{ font-weight: 700; font-size: 10.5pt; }}
+QWidget#sideinner QLabel#modetag {{ background: {c['bg']}; color: {c['muted']}; border-radius: 4px; font-size: 7.5pt; font-weight: 700; }}
+QToolButton#fold {{ border: none; background: transparent; }}
 QCheckBox {{ spacing: 6px; font-size: 9pt; }}
 QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {c['border_strong']}; border-radius: 4px;
                         background: {c['surface']}; }}
@@ -133,6 +141,10 @@ QTabBar::tab {{ background: transparent; color: {c['muted']}; padding: 9px 18px;
                 border: none; border-bottom: 2px solid transparent; margin-right: 2px; }}
 QTabBar::tab:selected {{ color: {c['accent']}; border-bottom: 2px solid {c['accent']}; }}
 QTabBar::tab:hover:!selected {{ color: {c['text']}; }}
+QTreeWidget {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 6px; font-size: 10pt;
+    outline: 0; }}
+QTreeWidget::item {{ padding: 4px 2px; }}
+QTreeWidget::item:selected {{ background: {c['accent_soft']}; color: {c['text']}; }}
 QTableWidget {{ background: {c['surface']}; border: none; gridline-color: {c['border']}; font-size: 9pt;
                 alternate-background-color: #FAFBFD; selection-background-color: {c['accent_soft']};
                 selection-color: {c['text']}; }}
@@ -187,7 +199,8 @@ def _save_recent(d: Dict[str, Any]) -> None:
 
 def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="Vmin Studio (4단계 활용 GUI)")
-    ap.add_argument("--config", help="노드 설정 json. work_dir/02_train/*/model.pkl 을 찾아 연다")
+    ap.add_argument("--config", help="node/cell/PDK (예: 8nm/HD/LPP_v1.1) 또는 설정 json. 그 02_train 모델을 연다")
+    ap.add_argument("--work", help="내 모델을 찾을 작업 폴더 (기본: 현재 폴더)")
     ap.add_argument("--model", nargs="*", default=[], help="model.pkl 경로 (여러 개)")
     ap.add_argument("--vop-step", type=float, default=0.005, help="Vmin 계산용 Vop 격자 간격 V (기본 0.005)")
     ap.add_argument("--scale", type=float, default=None, help="화면 배율 (예: 1.25). 글자가 너무 작거나 클 때")
@@ -223,15 +236,16 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     from PySide6 import QtWidgets
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
-    win = StudioWindow(vop_step=a.vop_step, cache=not a.no_cache)
+    win = StudioWindow(vop_step=a.vop_step, cache=not a.no_cache, work=a.work)
     win.show()
     paths: List[Path] = []
     from core.studio_engine import discover_models
     if a.config:
-        paths += discover_models(a.config)
+        from core.library import preferred
+        paths += preferred(discover_models(a.config))      # mode 마다 하나 (_all 우선). 다 열면 같은 mode 가 겹친다
         win.set_node_config(a.config)
         if not paths:
-            print(f"[주의] {a.config} 의 work_dir 에서 model.pkl 을 못 찾았습니다.")
+            print(f"[주의] {a.config} 의 학습 모델을 현재 폴더({Path.cwd()})에서 못 찾았습니다. 화면에서 고르세요.")
     paths += [Path(p) for p in a.model]
     if paths:
         from PySide6 import QtCore
@@ -461,87 +475,378 @@ if _QT:
             else:
                 super().setCurrentText(text)
 
-    class AxisRow(QW.QWidget):
-        """축 하나: 이름 · 설명 · 입력칸 / 슬라이더 / 범위."""
-        changed = QtCore.Signal(str, float)
-        N = 1000
+    class Track(QW.QWidget):
+        """슬라이더: 기준값 눈금에서 현재 값까지만 채운다. 더블클릭 = 기준값. 휠은 무시 (패널 스크롤 중 값이 바뀌지 않게)."""
+        moved = QtCore.Signal(float)
 
-        def __init__(self, name: str, desc: str, lo: float, hi: float, value: float, unit: str,
+        def __init__(self, knob: float = 6.5, thick: float = 4, height: int = 24, live: bool = True) -> None:
+            super().__init__()
+            self.knob, self.thick, self.live = knob, thick, live
+            self.lo, self.hi, self.base, self.v, self.bad = 0.0, 1.0, 0.0, 0.0, False
+            self.setFixedHeight(height)
+            self.setMinimumWidth(40)
+            self.setSizePolicy(QW.QSizePolicy.Policy.Expanding, QW.QSizePolicy.Policy.Fixed)
+            if live:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+        def set_state(self, lo: float, hi: float, base: float, v: float, bad: bool) -> None:
+            self.lo, self.hi, self.base, self.v, self.bad = lo, hi, base, v, bad
+            self.update()
+
+        def _x(self, v: float) -> float:
+            m = self.knob + 2
+            t = (min(max(v, self.lo), self.hi) - self.lo) / ((self.hi - self.lo) or 1.0)
+            return m + (self.width() - 2 * m) * t
+
+        def _move(self, ev) -> None:
+            m = self.knob + 2
+            t = (ev.position().x() - m) / max(1.0, self.width() - 2 * m)
+            self.moved.emit(self.lo + (self.hi - self.lo) * min(1.0, max(0.0, t)))
+
+        def mousePressEvent(self, ev) -> None:  # noqa: N802
+            if ev.button() == Qt.MouseButton.LeftButton:
+                self._move(ev)
+
+        def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+            if ev.buttons() & Qt.MouseButton.LeftButton:
+                self._move(ev)
+
+        def mouseDoubleClickEvent(self, _ev) -> None:  # noqa: N802
+            self.moved.emit(self.base)
+
+        def paintEvent(self, _ev) -> None:  # noqa: N802
+            p = QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            y, h = self.height() / 2.0, self.thick
+            col = QtGui.QColor(C["warn"] if self.bad else C["accent"])
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QtGui.QColor(C["border"]))
+            x0, x1 = self._x(self.lo), self._x(self.hi)
+            p.drawRoundedRect(QtCore.QRectF(x0, y - h / 2, x1 - x0, h), h / 2, h / 2)
+            a, b = sorted((self._x(self.base), self._x(self.v)))
+            p.setBrush(col)
+            p.drawRect(QtCore.QRectF(a, y - h / 2, b - a, h))
+            p.setBrush(QtGui.QColor(C["subtle"]))
+            p.drawRect(QtCore.QRectF(self._x(self.base) - 0.75, y - h / 2 - 3, 1.5, h + 6))
+            if self.live:
+                p.setBrush(QtGui.QColor("#FFFFFF"))
+                p.setPen(QtGui.QPen(col, 2))
+                p.drawEllipse(QtCore.QPointF(self._x(self.v), y), self.knob, self.knob)
+            p.end()
+
+    class ResetButton(QW.QAbstractButton):
+        """기준값으로 되돌리는 화살표 (글꼴에 따라 깨지지 않게 직접 그린다)."""
+        def __init__(self) -> None:
+            super().__init__()
+            self.setFixedSize(16, 22)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            pol = self.sizePolicy()
+            pol.setRetainSizeWhenHidden(True)
+            self.setSizePolicy(pol)
+
+        def paintEvent(self, _ev) -> None:  # noqa: N802
+            p = QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            col = QtGui.QColor(C["accent_hover"] if self.underMouse() else C["accent"])
+            p.setPen(QtGui.QPen(col, 1.6))
+            p.drawArc(QtCore.QRectF(3, 6, 10, 10), 120 * 16, -290 * 16)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(2.0, 7.6), QtCore.QPointF(6.8, 3.4),
+                                           QtCore.QPointF(7.4, 9.2)]))
+            p.end()
+
+    class AxisCtl(QW.QFrame):
+        """값 하나 (입력칸 + 범위 막대). changed = 사용자가 바꿈, updated = 화면 값이 바뀜 (코드가 바꾼 경우 포함)."""
+        changed = QtCore.Signal(str, float)
+        updated = QtCore.Signal()
+        signed = False
+
+        def __init__(self, name: str, title: str, lo: float, hi: float, base: float, unit: str,
                      extrap: bool = True) -> None:
             super().__init__()
-            self.name, self.lo, self.hi = name, lo, hi
+            self.name, self.title, self.lo, self.hi, self.base, self.unit = name, title, lo, hi, base, unit
             self.extrap = extrap          # False: 계산식 축 (NBL) → 학습 범위 / 외삽 표시 없음, 슬라이더 폭만
             self.nd = _decimals(lo, hi)
-            self.value = value
-            g = QW.QGridLayout(self)
-            g.setContentsMargins(0, 0, 0, 4)
-            g.setHorizontalSpacing(8)
-            g.setVerticalSpacing(2)
-            g.addWidget(_lab(desc, "bold"), 0, 0)
-            g.addWidget(_lab(name if desc != name else "", "subtle"), 0, 1)
+            self.step = 1.0 if unit in ("mV", "%") else 0.01
+            self.value = base
+            self.force_bad = False        # PG / PD 조합이 학습 범위 밖 (_pair_note 가 정한다)
             self.edit = QW.QLineEdit()
-            self.edit.setFixedWidth(84)
-            self.edit.setAlignment(Qt.AlignmentFlag.AlignRight)
             self.edit.editingFinished.connect(self._on_edit)
             self.edit.installEventFilter(self)
-            g.addWidget(self.edit, 0, 2)
-            self.slider = QW.QSlider(Qt.Orientation.Horizontal)
-            self.slider.setRange(0, self.N)
-            self.slider.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.slider.valueChanged.connect(self._on_slide)
-            g.addWidget(self.slider, 1, 0, 1, 3)
-            u = {"mV": " mV", "%": " %"}.get(unit, "")
-            if extrap:
-                g.addWidget(_lab(f"{_fmt(lo, self.nd)}  …  {_fmt(hi, self.nd)}{u}", "subtle"), 2, 0, 1, 2)
-            self.flag = _lab("", "flag")
-            g.addWidget(self.flag, 2, 2, alignment=Qt.AlignmentFlag.AlignRight)
-            g.setColumnStretch(1, 1)
-            self.set_value(value, emit=False)
 
-        def eventFilter(self, obj, ev) -> bool:
+        @property
+        def is_changed(self) -> bool:
+            return abs(self.value - round(self.base, self.nd)) > 1e-12
+
+        @property
+        def bad(self) -> bool:
+            return self.force_bad or (self.extrap and (self.value < self.lo - 1e-9 or self.value > self.hi + 1e-9))
+
+        def text(self) -> str:
+            t = _fmt(self.value, self.nd)
+            return "+" + t if self.signed and self.unit == "mV" and self.value > 0 else t
+
+        def range_text(self) -> str:
+            u = f" {self.unit}" if self.unit in ("mV", "%") else ""
+            rng = f"{_fmt(self.lo, self.nd)} … {_fmt(self.hi, self.nd)}{u}"
+            return f"학습 범위 {rng}" if self.extrap else f"조작 범위 {rng}"
+
+        def eventFilter(self, obj, ev) -> bool:  # noqa: N802
             if obj is self.edit and ev.type() == QtCore.QEvent.Type.KeyPress and \
                     ev.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
-                d = 1 if ev.key() == Qt.Key.Key_Up else -1
-                self.set_value(self.value + d * (self.hi - self.lo) / 100)
+                self.nudge(1 if ev.key() == Qt.Key.Key_Up else -1)
                 return True
             return super().eventFilter(obj, ev)
 
-        def _to_pos(self, v: float) -> int:
-            if self.hi == self.lo:
-                return 0
-            t = (min(max(v, self.lo), self.hi) - self.lo) / (self.hi - self.lo)
-            return int(round(t * self.N))
+        def nudge(self, d: int) -> None:
+            self.set_value(self.value + d * self.step)
+
+        def reset(self) -> None:
+            self.set_value(self.base)
 
         def set_value(self, v: float, emit: bool = True) -> None:
-            v = round(float(v), self.nd)
-            self.value = v
-            self.edit.setText(_fmt(v, self.nd))
-            self.slider.blockSignals(True)
-            self.slider.setValue(self._to_pos(v))
-            self.slider.blockSignals(False)
-            out = self.extrap and (v < self.lo - 1e-9 or v > self.hi + 1e-9)
-            for w in (self.edit, self.slider):
-                w.setProperty("bad", "true" if out else "false")
-                _repolish(w)
-            self.flag.setText("외삽" if out else "")
+            self.value = round(float(v), self.nd)
+            self.show_state()
             if emit:
-                self.changed.emit(self.name, v)
+                self.changed.emit(self.name, self.value)
 
-        def _on_slide(self, pos: int) -> None:
-            self.set_value(self.lo + (self.hi - self.lo) * pos / self.N)
+        def slide(self, v: float) -> None:
+            """슬라이더 값. 끝에서 반올림 때문에 학습 범위를 넘지 않게 안쪽으로 자른다."""
+            q = 10.0 ** self.nd
+            self.set_value(min(max(v, math.ceil(self.lo * q - 1e-6) / q), math.floor(self.hi * q + 1e-6) / q))
 
-        def _on_edit(self) -> None:
+        def show_state(self) -> None:
+            self.edit.setText(self.text())
+            self.track.set_state(self.lo, self.hi, self.base, self.value, self.bad)
+            self._style()
+            self.updated.emit()
+
+        def commit_text(self, t: str) -> None:
             try:
-                v = float(self.edit.text())
+                v = float(t.strip().replace("−", "-"))
+                if not math.isfinite(v):
+                    raise ValueError
             except ValueError:
-                self.edit.setText(_fmt(self.value, self.nd))
+                self.show_state()
                 return
             if abs(v - self.value) > 1e-12:
                 self.set_value(v)
+            else:
+                self.show_state()
+
+        def _on_edit(self) -> None:
+            self.commit_text(self.edit.text())
+
+    class AxisRow(AxisCtl):
+        """한 줄: 이름 · R/W · 슬라이더 · 입력칸 · 단위 · 되돌리기."""
+        def __init__(self, name: str, title: str, lo: float, hi: float, base: float, unit: str, extrap: bool = True,
+                     label: Optional[str] = None, modes: str = "", tip: str = "") -> None:
+            super().__init__(name, title, lo, hi, base, unit, extrap)
+            h = QW.QHBoxLayout(self)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+            self.lab = _lab(label or title)
+            self.lab.setMinimumWidth(42)
+            h.addWidget(self.lab)
+            if modes:
+                m = _lab(modes, "modetag")
+                m.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                m.setFixedSize(30, 17)
+                h.addWidget(m)
+            self.track = Track()
+            self.track.moved.connect(self.slide)
+            h.addWidget(self.track, 1)
+            self.edit.setFixedWidth(58)
+            self.edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+            h.addWidget(self.edit)
+            u = _lab(unit if unit in ("mV", "%") else "", "muted")
+            u.setFixedWidth(20)
+            h.addWidget(u)
+            self.btn = ResetButton()
+            self.btn.setToolTip(f"기준값 {_fmt(base, self.nd)} 으로")
+            self.btn.clicked.connect(self.reset)
+            h.addWidget(self.btn)
+            self.setToolTip("\n".join(x for x in (f"{title}  [{name}]", self.range_text(), tip) if x))
+            self.show_state()
+
+        def _style(self) -> None:
+            self.edit.setProperty("bad", "true" if self.bad else "false")
+            _repolish(self.edit)
+            self.lab.setStyleSheet("font-weight:700;" if self.is_changed else f"color:{C['muted']};")
+            self.btn.setVisible(self.is_changed)
+
+    class AxisCell(AxisCtl):
+        """PU / PG / PD 표의 한 칸. 누르면 선택되고 바로 입력할 수 있다."""
+        selected = QtCore.Signal(object)
+        signed = True
+
+        def __init__(self, *a, **k) -> None:
+            super().__init__(*a, **k)
+            self.setObjectName("cell")
+            self.setFixedHeight(48)
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            v = QW.QVBoxLayout(self)
+            v.setContentsMargins(6, 5, 6, 3)
+            v.setSpacing(0)
+            self.edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.edit.setMinimumWidth(30)
+            v.addWidget(self.edit)
+            self.track = Track(knob=0, thick=3, height=12, live=False)
+            v.addWidget(self.track)
+            self.note = ""
+            self.set_selected(False)
+            self.show_state()
+
+        def _style(self) -> None:
+            self.setProperty("state", "bad" if self.bad else "changed" if self.is_changed else "")
+            self.setToolTip("\n".join(x for x in (f"{self.title}  [{self.name}]", self.range_text(), self.note,
+                                                  "외삽" if self.bad else "") if x))
+            _repolish(self)
+            _repolish(self.edit)
+
+        def set_selected(self, on: bool) -> None:
+            self.setProperty("sel", "true" if on else "false")
+            _repolish(self)
+
+        def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+            if obj is self.edit and ev.type() == QtCore.QEvent.Type.FocusIn:
+                self.selected.emit(self)
+            return super().eventFilter(obj, ev)
+
+        def mousePressEvent(self, ev) -> None:  # noqa: N802
+            if ev.button() == Qt.MouseButton.LeftButton:
+                self.edit.setFocus()
+                self.edit.selectAll()
+
+    class CellEditor(QW.QFrame):
+        """표에서 선택한 칸을 크게: − / 입력 / + 와 슬라이더."""
+        def __init__(self) -> None:
+            super().__init__()
+            self.setObjectName("cellbox")
+            self.cell: Optional[AxisCell] = None
+            v = QW.QVBoxLayout(self)
+            v.setContentsMargins(12, 9, 12, 7)
+            v.setSpacing(1)
+            h = QW.QHBoxLayout()
+            h.setSpacing(5)
+            self.title = _lab("", "bold")
+            h.addWidget(self.title)
+            self.btn = ResetButton()
+            self.btn.clicked.connect(lambda: self.cell and self.cell.reset())
+            h.addWidget(self.btn)
+            h.addStretch(1)
+            self.edit = QW.QLineEdit()
+            self.edit.setFixedWidth(62)
+            self.edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+            self.edit.editingFinished.connect(lambda: self.cell and self.cell.commit_text(self.edit.text()))
+            self.edit.installEventFilter(self)
+            for w in (_btn("−", lambda: self._nudge(-1), "step"), self.edit, _btn("+", lambda: self._nudge(1), "step")):
+                h.addWidget(w)
+            self.unit = _lab("", "muted")
+            h.addWidget(self.unit)
+            v.addLayout(h)
+            self.track = Track(knob=8, thick=5, height=28)
+            self.track.moved.connect(lambda x: self.cell and self.cell.slide(x))
+            v.addWidget(self.track)
+            h = QW.QHBoxLayout()
+            self.lo, self.mid, self.hi = _lab("", "subtle"), _lab("", "subtle"), _lab("", "subtle")
+            h.addWidget(self.lo)
+            h.addStretch(1)
+            h.addWidget(self.mid)
+            h.addStretch(1)
+            h.addWidget(self.hi)
+            v.addLayout(h)
+
+        def _nudge(self, d: int) -> None:
+            if self.cell:
+                self.cell.nudge(d)
+
+        def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+            if obj is self.edit and ev.type() == QtCore.QEvent.Type.KeyPress and \
+                    ev.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                self._nudge(1 if ev.key() == Qt.Key.Key_Up else -1)
+                return True
+            return super().eventFilter(obj, ev)
+
+        def bind(self, cell: "AxisCell") -> None:
+            if self.cell is not None and self.cell is not cell:
+                self.cell.set_selected(False)
+            self.cell = cell
+            cell.set_selected(True)
+            self.title.setText(cell.title)
+            self.unit.setText(cell.unit if cell.unit == "mV" else "")
+            self.lo.setText(_fmt(cell.lo, cell.nd))
+            self.hi.setText(_fmt(cell.hi, cell.nd))
+            self.sync()
+
+        def sync(self) -> None:
+            c = self.cell
+            if c is None:
+                return
+            self.edit.setText(c.text())
+            self.edit.setProperty("bad", "true" if c.bad else "false")
+            _repolish(self.edit)
+            self.track.set_state(c.lo, c.hi, c.base, c.value, c.bad)
+            self.mid.setText("외삽" if c.bad else f"기준 {_fmt(c.base, c.nd)} · 학습 범위")
+            self.mid.setStyleSheet(f"color:{C['warn']}; font-weight:600;" if c.bad else "")
+            self.btn.setVisible(c.is_changed)
+
+    class Fold(QW.QWidget):
+        """접는 묶음: 제목 줄에 요약, 누르면 펼친다. 상태는 store 에 남겨 패널을 다시 만들어도 유지."""
+        def __init__(self, title: str, store: Dict[str, bool], tip: str = "") -> None:
+            super().__init__()
+            self.key, self.store = title, store
+            v = QW.QVBoxLayout(self)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(6)
+            self.head = QW.QWidget()
+            self.head.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.head.installEventFilter(self)
+            h = QW.QHBoxLayout(self.head)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+            t = _lab(title, "sidehead")
+            t.setToolTip(tip)
+            h.addWidget(t)
+            h.addStretch(1)
+            self.summary = _lab("", "muted")
+            h.addWidget(self.summary)
+            self.arrow = QW.QToolButton()
+            self.arrow.setObjectName("fold")
+            self.arrow.setFixedSize(16, 16)
+            self.arrow.clicked.connect(self.toggle)
+            h.addWidget(self.arrow)
+            v.addWidget(self.head)
+            self.body = QW.QWidget()
+            self.lay = QW.QVBoxLayout(self.body)
+            self.lay.setContentsMargins(0, 0, 0, 2)
+            self.lay.setSpacing(6)
+            v.addWidget(self.body)
+            self._show()
+
+        def _show(self) -> None:
+            on = self.store.get(self.key, False)
+            self.body.setVisible(on)
+            self.arrow.setArrowType(Qt.ArrowType.UpArrow if on else Qt.ArrowType.DownArrow)
+
+        def toggle(self) -> None:
+            self.store[self.key] = not self.store.get(self.key, False)
+            self._show()
+
+        def eventFilter(self, obj, ev) -> bool:  # noqa: N802
+            if obj is self.head and ev.type() == QtCore.QEvent.Type.MouseButtonRelease:
+                self.toggle()
+                return True
+            return super().eventFilter(obj, ev)
 
     class StudioWindow(QW.QMainWindow):
-        def __init__(self, vop_step: float = 0.005, cache: bool = True) -> None:
+        def __init__(self, vop_step: float = 0.005, cache: bool = True, work: Optional[str] = None) -> None:
             super().__init__()
+            self.work = Path(work).expanduser().resolve() if work else Path.cwd()   # 내 모델을 찾을 작업 폴더
             self.cache = cache
             from core.studio_engine import Engine
             self.engine = Engine(vop_step=vop_step)
@@ -559,6 +864,8 @@ if _QT:
             self.basis = "tt"                                  # 'tt' | 'worst' (현재 조건·sweep·Contour 탭 공통)
             self.basis_btns: List[tuple] = []
             self.pending = False
+            self.folds: Dict[str, bool] = {}                   # 접는 묶음 제목 → 펼침
+            self.sel_cell = ""                                 # 표에서 선택한 칸 이름
             self.pair_rows: Dict[str, tuple] = {}              # 공통 축 → (PG row, PD row, 경고 label)
 
             fams = set(QtGui.QFontDatabase.families())
@@ -597,8 +904,9 @@ if _QT:
         def _menu(self) -> None:
             mb = self.menuBar()
             fm = mb.addMenu("파일")
-            fm.addAction("모델 열기 (model.pkl)…", self.open_models, QtGui.QKeySequence("Ctrl+O"))
-            fm.addAction("노드 설정에서 모델 찾기 (.json)…", self.open_config)
+            fm.addAction("모델 고르기…", self.open_library, QtGui.QKeySequence("Ctrl+O"))
+            fm.addAction("model.pkl 직접 추가…", self.open_models)
+            fm.addAction("설정 JSON 에서 모델 찾기…", self.open_config)
             fm.addSeparator()
             fm.addAction("조건 저장…", self.save_condition, QtGui.QKeySequence("Ctrl+S"))
             fm.addAction("조건 불러오기…", self.load_condition)
@@ -630,8 +938,7 @@ if _QT:
             h.addSpacing(6)
             h.addWidget(self.hdr_sub)
             h.addStretch(1)
-            h.addWidget(_btn("노드 설정에서 찾기", self.open_config, "hdrbtn"))
-            h.addWidget(_btn("모델 열기", self.open_models, "hdrbtn"))
+            h.addWidget(_btn("모델 고르기", self.open_library, "hdrbtn"))
             v.addWidget(hdr)
 
             self.chipbar = QW.QFrame()
@@ -663,8 +970,16 @@ if _QT:
             fl.setContentsMargins(18, 10, 18, 12)
             fl.setSpacing(4)
             self.pending_label = _lab("", "muted")
-            self.pending_label.setWordWrap(True)
-            fl.addWidget(self.pending_label)
+            fr = QW.QHBoxLayout()
+            fr.setSpacing(2)
+            fr.addWidget(self.pending_label)
+            fr.addStretch(1)
+            self.cond_btns = [_btn(t, cb, "link") for t, cb in (
+                ("저장", self.save_condition), ("열기", self.load_condition), ("복사", self.copy_condition))]
+            for b, t in zip(self.cond_btns, ("조건을 JSON 으로 저장", "저장한 조건 불러오기", "조건을 클립보드에 복사")):
+                b.setToolTip(t)
+                fr.addWidget(b)
+            fl.addLayout(fr)
             self.btn_apply = _btn("계산", self.apply_conditions, "accent")
             self.btn_apply.setToolTip("왼쪽 조건으로 다시 계산합니다 (Ctrl+Enter)")
             fl.addWidget(self.btn_apply)
@@ -699,8 +1014,7 @@ if _QT:
             names = list(self.engine.slots)
             for n in names:
                 self.colors.setdefault(n, MODEL_COLORS[len(self.colors) % len(MODEL_COLORS)])
-            nodes = sorted({s.node for s in self.engine.slots.values() if s.node})
-            self.hdr_sub.setText(("  ·  ".join(nodes) + f"     모델 {len(names)}개") if names else "모델 없음")
+            self.hdr_sub.setText(self._source_text() if names else "모델 없음")
             self._chips()
             while self.stack.count():
                 w = self.stack.widget(0)
@@ -717,6 +1031,16 @@ if _QT:
             self._tabs(axes)
             self.dirty = {k: True for k in self.dirty}
             self.refresh()
+
+        def _source_text(self) -> str:
+            """지금 열린 모델이 어디 것인지: '추천 모델 · 8nm / HD / LPP_v1.1'."""
+            from core.library import is_shared, title_of
+            out = []
+            for s in self.engine.slots.values():
+                x = f"{'추천 모델 (공용)' if is_shared(s.path) else '내 모델'}  ·  {title_of(s.path, s.node)}"
+                if x not in out:
+                    out.append(x)
+            return "     ".join(out) + ("     ⚠ 서로 다른 모델이 섞여 있음" if len(out) > 1 else "")
 
         def _chips(self) -> None:
             lay = self.chip_lay
@@ -747,7 +1071,12 @@ if _QT:
                 chip.mousePressEvent = lambda e, nm=n: self.show_model_info(nm)
                 lay.addWidget(chip)
             lay.addStretch(1)
-            lay.addWidget(_lab("이름을 누르면 모델 정보", "subtle"))
+            from core.library import find_by_dir
+            dirs = list(dict.fromkeys(str(find_by_dir(s.path)) for s in self.engine.slots.values()))
+            pl = _lab("", "subtle")
+            pl.setText(pl.fontMetrics().elidedText("  ·  ".join(dirs), Qt.TextElideMode.ElideMiddle, 560))
+            pl.setToolTip("모델 폴더\n" + "\n".join(dirs))
+            lay.addWidget(pl)
 
         def _empty(self) -> None:
             inner = QW.QWidget()
@@ -765,45 +1094,177 @@ if _QT:
             row = QW.QHBoxLayout()
             row.addStretch(1)
             card, cl = _card((36, 30, 36, 30), 8)
-            card.setMaximumWidth(640)
-            cl.addWidget(_lab("학습한 모델을 불러오세요", "h2"))
-            cl.addWidget(_lab("02_train.py 가 만든 work/<노드>/02_train/<mode>/model.pkl 을 엽니다.\n"
-                              "노드 설정(json)을 고르면 그 노드의 read / write 모델을 한 번에 찾습니다.", "muted"))
-            cl.addSpacing(12)
-            br = QW.QHBoxLayout()
-            br.addWidget(_btn("노드 설정에서 찾기", self.open_config, "accent"))
-            br.addWidget(_btn("model.pkl 직접 열기", self.open_models))
-            br.addStretch(1)
-            cl.addLayout(br)
-            rec = [p for p in _load_recent().get("models", []) if Path(p).exists()]
-            if rec:
-                cl.addSpacing(16)
-                cl.addWidget(_lab("최근에 연 모델", "section"))
-                for p in rec[:6]:
-                    cl.addWidget(_lab(p, "subtle"))
-                rb = QW.QHBoxLayout()
-                rb.addWidget(_btn("최근 모델 다시 열기", lambda: (
-                    setattr(self, "per_temp", bool(_load_recent().get("per_temperature", False))),
-                    self.load_models([Path(p) for p in rec]))))
-                rb.addStretch(1)
-                cl.addSpacing(6)
-                cl.addLayout(rb)
+            card.setMinimumWidth(760)
+            card.setMaximumWidth(860)
+            self._library_view(cl)
             row.addWidget(card)
             row.addStretch(1)
-            pl.addLayout(row)
+            pl.addLayout(row, 12)
             pl.addStretch(3)
             self.stack.addWidget(page)
 
+        # -- 모델 목록 (추천 모델 / 내 모델) ---------------------------------------------
+        def _library_view(self, l, done: Optional[Callable] = None) -> None:
+            """node → cell → PDK 트리. 첫 화면과 [모델 고르기] 창이 같이 쓴다."""
+            from core import library
+            l.addWidget(_lab("사용할 모델을 고르세요", "h2"))
+            l.addWidget(_lab("추천 모델 = 공용 폴더에 올려 둔 모델   ·   내 모델 = 내 작업 폴더에서 학습한 모델", "muted"))
+            tr = QW.QTreeWidget()
+            tr.setHeaderLabels(["node / cell / PDK", "모델", "학습일", ""])
+            tr.setMinimumHeight(330)
+            tr.setAlternatingRowColors(False)
+            hd = tr.header()
+            hd.setStretchLastSection(True)
+            tr.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            for i, w in enumerate((300, 180, 110)):
+                tr.setColumnWidth(i, w)
+            l.addWidget(tr, 1)
+
+            wr = QW.QHBoxLayout()
+            wr.addWidget(_lab("작업 폴더", "section"))
+            cb = QW.QComboBox()
+            cb.setSizeAdjustPolicy(QW.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(30)
+            wr.addWidget(cb, 1)
+            wr.addWidget(_btn("폴더 선택…", lambda: pick_folder(), "small"))
+            wr.addWidget(_btn("새로고침", lambda: fill(), "small"))
+            l.addLayout(wr)
+
+            br = QW.QHBoxLayout()
+            ob = _btn("열기", lambda: go(), "accent")
+            br.addWidget(ob)
+            br.addWidget(_btn("model.pkl 직접 추가", lambda: (done() if done else None, self.open_models()), "link"))
+            br.addWidget(_btn("설정 JSON 에서 찾기", lambda: (done() if done else None, self.open_config()), "link"))
+            br.addStretch(1)
+            l.addLayout(br)
+            role = Qt.ItemDataRole.UserRole
+
+            def group(label: str, entries, empty: str, first: List[Any]) -> None:
+                top = QW.QTreeWidgetItem([label])
+                f = top.font(0)
+                f.setBold(True)
+                top.setFont(0, f)
+                tr.addTopLevelItem(top)
+                top.setFirstColumnSpanned(True)
+                if not entries:
+                    it = QW.QTreeWidgetItem([empty])
+                    it.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    it.setForeground(0, QtGui.QColor(C["subtle"]))
+                    top.addChild(it)
+                    it.setFirstColumnSpanned(True)
+                par: Dict[tuple, Any] = {}
+                for e in entries:
+                    p, key = top, ()
+                    names = [x for x in (e.node, e.cell, e.pdk) if x]
+                    for nm in names[:-1]:
+                        key += (nm,)
+                        if key not in par:
+                            par[key] = QW.QTreeWidgetItem([nm])
+                            p.addChild(par[key])
+                        p = par[key]
+                    it = QW.QTreeWidgetItem([names[-1], ", ".join(e.modes()), e.created[:10], "최신" if e.latest else ""])
+                    it.setData(0, role, e)
+                    it.setToolTip(0, str(e.dir))
+                    it.setForeground(3, QtGui.QColor(C["ok"]))
+                    p.addChild(it)
+                    if e.latest or not e.pdk:
+                        first.append(it)
+                top.setExpanded(True)
+
+            def fill() -> None:
+                rec = [w for w in _load_recent().get("works", []) if Path(w).is_dir()]
+                cb.blockSignals(True)
+                cb.clear()
+                cb.addItems(list(dict.fromkeys([str(self.work)] + rec)))
+                cb.blockSignals(False)
+                tr.clear()
+                first: List[Any] = []
+                sh = library.shared_models()
+                group("추천 모델 (공용 폴더)", library.scan(sh), f"아직 올린 모델이 없습니다  ({sh})", first)
+                # 작업 폴더에서 실행했으면 그 안의 work/ 를, work/ 나 그 아래를 골랐으면 그 폴더를 본다
+                root = self.work / "work" if (self.work / "work").is_dir() else self.work
+                group("내 모델 (작업 폴더)", library.scan(root, exclude=sh),
+                      "이 폴더에 학습한 모델이 없습니다. 아래에서 작업 폴더를 선택하세요", first)
+                tr.expandAll()
+                if first:
+                    tr.setCurrentItem(first[0])
+                changed()
+
+            def cur():
+                it = tr.currentItem()
+                return it.data(0, role) if it is not None else None
+
+            def changed() -> None:
+                ob.setEnabled(cur() is not None and not self.busy)
+
+            def go() -> None:
+                e = cur()
+                if e is not None and not self.busy:
+                    if done:
+                        done()
+                    self.open_entry(e)
+
+            def set_work(d: str) -> None:
+                self.work = Path(d)
+                self._remember_work(self.work)
+                fill()
+
+            def pick_folder() -> None:
+                d = QW.QFileDialog.getExistingDirectory(self, "작업 폴더 선택 (work 폴더가 있는 곳)", str(self.work))
+                if d:
+                    set_work(d)
+            cb.activated.connect(lambda i: set_work(cb.itemText(i)))
+            tr.currentItemChanged.connect(lambda *_: changed())
+            tr.itemDoubleClicked.connect(lambda *_: go())
+            self.lib = {"tree": tr, "fill": fill, "go": go, "set_work": set_work, "open": ob}
+            fill()
+
+        @staticmethod
+        def _remember_work(d: Path) -> None:
+            rec = _load_recent()
+            rec["works"] = ([str(d)] + [w for w in rec.get("works", []) if w != str(d)])[:8]
+            _save_recent(rec)
+
+        def open_library(self) -> None:
+            if self.busy:
+                self.set_status("계산이 끝난 뒤 다시 누르세요", "warn")
+                return
+            if not self.engine.slots:          # 첫 화면이 이미 목록
+                self.lib["fill"]()
+                return
+            dlg = QW.QDialog(self)
+            dlg.setWindowTitle("모델 고르기")
+            dlg.resize(820, 580)
+            l = QW.QVBoxLayout(dlg)
+            l.setContentsMargins(24, 20, 24, 18)
+            self._library_view(l, done=dlg.accept)
+            dlg.show()
+
+        def open_entry(self, e) -> None:
+            """목록에서 고른 cell·PDK 로 바꾼다 (열려 있던 모델은 닫음: 섞이면 Vmin 이 두 cell 의 최댓값이 된다)."""
+            from core.library import is_shared, preferred
+            if not is_shared(e.dir / "02_train"):
+                self._remember_work(self.work)
+            cfg = e.dir / "config.json"
+            self.set_node_config(cfg if cfg.is_file() else None)
+            self.load_models(preferred(e.models), replace=True)
+
         # -- 왼쪽 패널 ------------------------------------------------------------------
         def _sidebar(self, axes: List[str]) -> None:
-            from core.studio_engine import axis_label, axis_unit
+            from core.studio_engine import ASSIST_AXES, VIRTUAL_AXES, axis_label, axis_unit
             inner = QW.QWidget()
             inner.setObjectName("sideinner")
             l = QW.QVBoxLayout(inner)
-            l.setContentsMargins(20, 16, 18, 20)
-            l.setSpacing(8)
+            l.setContentsMargins(18, 14, 18, 12)
+            l.setSpacing(7)
 
-            l.addWidget(_lab("수율 목표", "section"))
+            def line() -> None:
+                l.addSpacing(3)
+                l.addWidget(_hline())
+                l.addSpacing(3)
+
+            self.yield_fold = Fold("수율 목표", self.folds)
+            l.addWidget(self.yield_fold)
             if self.yield_state is None:
                 yt = self.engine.default_yield() or {"array_mb": 128, "yield": 0.99}
                 z0 = self.engine.default_z()
@@ -822,7 +1283,7 @@ if _QT:
                 g.addWidget(e, 0, i * 3 + 1)
                 g.addWidget(_lab(unit, "muted"), 0, i * 3 + 2)
             g.setColumnStretch(6, 1)
-            l.addLayout(g)
+            self.yield_fold.lay.addLayout(g)
             zr = QW.QHBoxLayout()
             self.cb_z = QW.QCheckBox("z 직접 입력")
             self.cb_z.setChecked(bool(ys["direct"]))
@@ -831,101 +1292,126 @@ if _QT:
             self.e_z.setAlignment(Qt.AlignmentFlag.AlignRight)
             zr.addWidget(self.e_z)
             zr.addStretch(1)
-            l.addLayout(zr)
+            self.yield_fold.lay.addLayout(zr)
             self.z_label = _lab("", "muted")
-            l.addWidget(self.z_label)
+            self.yield_fold.lay.addWidget(self.z_label)
             for e in (self.e_mb, self.e_yield, self.e_z):
                 e.editingFinished.connect(self._mark_pending)
                 e.textEdited.connect(self._mark_pending)
             self.cb_z.toggled.connect(lambda *_: (self.e_z.setEnabled(self.cb_z.isChecked()), self._mark_pending()))
-            l.addSpacing(8)
-            l.addWidget(_hline())
-            l.addSpacing(8)
+            line()
 
             hr = QW.QHBoxLayout()
-            hr.addWidget(_lab("공정 조건", "section"))
+            t = _lab("공정 변수", "sidehead")
+            t.setToolTip("막대 = 학습 범위, 눈금 = 기준값. 범위 밖 값도 입력 가능 (주황 = 외삽)\n"
+                         "↑/↓ = 1 mV, 0.01 step · 슬라이더 더블클릭 = 기준값")
+            hr.addWidget(t)
             hr.addStretch(1)
-            hr.addWidget(_btn("기준값으로", self.reset_values, "link"))
+            b = _btn("전체 기준값으로", self.reset_values, "link")
+            b.setToolTip("공정 변수와 Assist 를 모두 기준값으로")
+            hr.addWidget(b)
             l.addLayout(hr)
-            from core.studio_engine import PGPD_PAIRS
-            pairs = [pp for pp in PGPD_PAIRS if pp[0] in axes and pp[1] in axes]
-            # NFET 계열은 PG / PD 따로만 입력 (모델 축 cn·sk 등은 (PG±PD)/2 로 바꿔 넣는다)
-            pair_of = {pp[0]: pp for pp in pairs}
-            skip = {pp[1] for pp in pairs}
-            self.pair_rows = {}
-            l.addWidget(_lab("슬라이더 = 학습 범위 (밖 = 외삽) · ↑/↓ 1 % step", "subtle", wrap=True))
-            l.addSpacing(4)
-            from core.studio_engine import ASSIST_AXES, VIRTUAL_AXES
-            self.rows = {}
+            self._axis_table(l, axes)
+            assist = [a for a in axes if a in ASSIST_AXES]
+            if assist:
+                line()
+                l.addWidget(_lab("Assist", "sidehead"))
+                tips = {"nbl": "z = (μ + Vop·NBL) / σ, write 만 반영",
+                        "cpl": "VDDA = Vop × (1 − CPL), write 학습값 (read 미반영)"}
+                for a in assist:
+                    lo, hi = self.engine.axis_range(a)
+                    used = {sl.mode for sl in self.engine.slots.values() if self.engine.applies(sl, a)}
+                    r = AxisRow(a, axis_label(a), lo, hi, self.engine.default_value(a), axis_unit(a),
+                                extrap=a not in VIRTUAL_AXES, label=axis_label(a).split()[0],
+                                modes=" ".join(m for m, k in (("R", "read"), ("W", "write")) if k in used),
+                                tip=tips.get(a, ""))
+                    r.changed.connect(self._on_axis)
+                    self.rows[a] = r
+                    l.addWidget(r)
+            line()
+            self._corner_section(l)
+            l.addStretch(1)
+            self._sync_rows()
+            self.side.setWidget(inner)
 
-            def add_row(a: str) -> None:
+        def _axis_table(self, l, axes: List[str]) -> None:
+            """공정 변수 표: 행 = Vt shift / Local / Mobility, 열 = PU / PG / PD. 표에 없는 축은 아래에 한 줄씩."""
+            from core.studio_engine import ASSIST_AXES, PGPD_PAIRS, axis_label, axis_unit, to_pgpd
+            self.rows, self.pair_rows = {}, {}
+            grid = QW.QGridLayout()
+            grid.setSpacing(6)
+            grid.setColumnMinimumWidth(0, 60)
+            self.cell_editor = CellEditor()
+            cells: List[AxisCell] = []
+            warns = []
+            shown = set()
+
+            def cell(row: int, col: int, *a) -> "AxisCell":
+                c = AxisCell(*a)
+                c.selected.connect(self._select_cell)
+                c.updated.connect(lambda c=c: self.cell_editor.sync() if self.cell_editor.cell is c else None)
+                grid.addWidget(c, row, col)
+                cells.append(c)
+                return c
+
+            n = 0
+            for pu, (com, sk, what, unit) in zip(("pu", "lpu", "mpu"), PGPD_PAIRS):
+                has_pair = com in axes and sk in axes
+                if not has_pair and pu not in axes:
+                    continue
+                n += 1
+                grid.addWidget(_lab(f"<b>{what.split(' var')[0]}</b>" + (
+                    f"<br><span style='color:{C['subtle']}'>{unit}</span>" if unit else "")), n, 0)
+                if pu in axes:
+                    lo, hi = self.engine.axis_range(pu)
+                    c = cell(n, 1, pu, f"PU {what}", lo, hi, self.engine.default_value(pu), unit)
+                    c.changed.connect(self._on_axis)
+                    self.rows[pu] = c
+                    shown.add(pu)
+                if has_pair:
+                    # NFET 계열은 PG / PD 따로만 입력 (모델 축 cn·sk 등은 (PG±PD)/2 로 바꿔 넣는다)
+                    (clo, chi), (slo, shi) = self.engine.axis_range(com), self.engine.axis_range(sk)
+                    base = to_pgpd(self.engine.default_value(com), self.engine.default_value(sk))
+                    pair = []
+                    for j, (side, b, sign) in enumerate((("PG", base[0], "+"), ("PD", base[1], "−"))):
+                        c = cell(n, 2 + j, f"{com} {sign} {sk}", f"{side} {what}", clo + slo, chi + shi, b, unit)
+                        c.changed.connect(lambda _n, _v, k=com: self._on_pair(k))
+                        pair.append(c)
+                    w = _lab("", "flag", wrap=True)
+                    warns.append(w)
+                    self.pair_rows[com] = (pair[0], pair[1], w)
+                    shown.update((com, sk))
+            if cells:
+                for j, t in enumerate(("PU", "PG", "PD")):
+                    h = _lab(t, "bold")
+                    h.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    grid.addWidget(h, 0, j + 1)
+                    grid.setColumnStretch(j + 1, 1)
+                l.addLayout(grid)
+                for w in warns:
+                    l.addWidget(w)
+                l.addWidget(self.cell_editor)
+                self._select_cell(next((c for c in cells if c.name == self.sel_cell), cells[0]))
+            for a in axes:
+                if a in shown or a in ASSIST_AXES:
+                    continue
                 lo, hi = self.engine.axis_range(a)
-                r = AxisRow(a, axis_label(a), lo, hi, self.values[a], axis_unit(a),
-                            extrap=a not in VIRTUAL_AXES)
+                r = AxisRow(a, axis_label(a), lo, hi, self.engine.default_value(a), axis_unit(a))
                 r.changed.connect(self._on_axis)
                 self.rows[a] = r
                 l.addWidget(r)
-            def add_pair(pp) -> None:
-                com, sk, what, unit = pp
-                (clo, chi), (slo, shi) = self.engine.axis_range(com), self.engine.axis_range(sk)
-                pg, pd = to_pgpd(self.values[com], self.values[sk])
-                rows = []
-                for side, v in (("PG", pg), ("PD", pd)):
-                    r = AxisRow(f"{com} {'+' if side == 'PG' else '−'} {sk}", f"{side} {what}", clo + slo, chi + shi,
-                                v, unit)
-                    r.changed.connect(lambda _n, _v, c=com: self._on_pair(c))
-                    l.addWidget(r)
-                    rows.append(r)
-                warn = _lab("", "subtle")
-                warn.setWordWrap(True)
-                l.addWidget(warn)
-                self.pair_rows[com] = (rows[0], rows[1], warn)
-                self._pair_note(com)
-            from core.studio_engine import to_pgpd
-            for a in axes:
-                if a in ASSIST_AXES or a in skip:
-                    continue
-                if a in pair_of:
-                    add_pair(pair_of[a])
-                else:
-                    add_row(a)
-            assist = [a for a in axes if a in ASSIST_AXES]
-            if assist:
-                l.addSpacing(6)
-                l.addWidget(_hline())
-                l.addSpacing(6)
-                l.addWidget(_lab("Assist", "section"))
-                notes = []
-                if "wl_ratio" in assist:
-                    notes.append("WLUD: read · write 반영")
-                if "nbl" in assist:
-                    notes.append("NBL: z = (μ + Vop·NBL) / σ, write 만 반영")
-                if "cpl" in assist:
-                    notes.append("CPL: VDDA = Vop × (1 − CPL), write 학습값 (read 미반영)")
-                l.addWidget(_lab("<br>".join(notes), "subtle", wrap=True))
-                for a in assist:
-                    add_row(a)
-            l.addSpacing(6)
-            l.addWidget(_hline())
-            l.addSpacing(6)
-            self._corner_section(l)
-            l.addSpacing(6)
-            l.addWidget(_hline())
-            l.addSpacing(6)
-            br = QW.QHBoxLayout()
-            for t, cb in (("조건 저장", self.save_condition), ("조건 불러오기", self.load_condition),
-                          ("복사", self.copy_condition)):
-                br.addWidget(_btn(t, cb, "small"))
-            br.addStretch(1)
-            l.addLayout(br)
-            l.addStretch(1)
-            self.side.setWidget(inner)
+
+        def _select_cell(self, c: "AxisCell") -> None:
+            self.sel_cell = c.name
+            self.cell_editor.bind(c)
 
         def _corner_section(self, l) -> None:
-            l.addWidget(_lab("Global corner", "section"))
-            l.addWidget(_lab("corners.json: TT 대비 Vtsat shift (cn · sk · pu)<br>"
-                             "Worst corner: Read FSG / Write SFG<br>"
-                             "Global 개선 %: corner 를 TT 쪽으로 축소", "subtle", wrap=True))
+            self.corner_fold = Fold("Global corner", self.folds,
+                                    "corners.json: TT 대비 Vtsat shift (cn · sk · pu)\n"
+                                    "Worst corner: Read FSG / Write SFG\n"
+                                    "Global 개선 %: corner 를 TT 쪽으로 축소")
+            l.addWidget(self.corner_fold)
+            l = self.corner_fold.lay
             row = QW.QHBoxLayout()
             self.corner_label = _lab("", "muted")
             self.corner_label.setWordWrap(True)
@@ -999,11 +1485,34 @@ if _QT:
                 self.corner_label.setText("corners.json 없음 (TT 만)")
                 self.corner_label.setToolTip("")
             self.e_improve.setEnabled(bool(self.corner_sets))
+            self._corner_head()
             self._sync_basis()
             self._update_abs_box()
 
+        def _corner_head(self) -> None:
+            """접힌 Global corner 제목 줄의 요약. 경고가 있으면 접혀 있어도 보이게."""
+            slots = list(self.engine.slots.values())
+            parts = []
+            if self.corner_sets:
+                ts = sorted({float(d["temperature_C"]) for d in self.corner_sets.values()
+                             if d.get("temperature_C") is not None})
+                if ts:
+                    parts.append("/".join(f"{t:g}" for t in ts) + "°C")
+                parts.append(f"개선 {_fmt(self.improve, 2)} %")
+            else:
+                parts.append("없음 (TT 만)")
+            if any(sl.corr is not None for sl in slots):
+                parts.append({"worst": "보정 Worst", "on": "보정 후", "off": "보정 전"}[self.engine.corr_mode])
+            else:
+                parts.append("보정 없음")
+            warn = "⚠" in self.corner_label.text() or any(
+                k in (sl.corr_note or "") for sl in slots for k in ("다른 모델", "읽지 못함"))
+            self.corner_fold.summary.setText(("⚠ " if warn else "") + " · ".join(parts))
+            self.corner_fold.summary.setStyleSheet(f"color:{C['warn']};" if warn else "")
+
         def _on_corr(self, mode: str) -> None:
             self.engine.corr_mode = mode
+            self._corner_head()
             self._mark_pending()
             self._mark_stale_tabs()
 
@@ -1015,6 +1524,7 @@ if _QT:
             self.e_improve.setText(_fmt(v, 2))
             if v != self.improve:
                 self.improve = v
+                self._corner_head()
                 self._mark_pending()
 
         def open_corners(self) -> None:
@@ -1139,16 +1649,16 @@ if _QT:
 
         def _pair_note(self, com: str) -> None:
             """PG·PD 차이가 skew 학습 범위를 넘거나 평균이 공통 축 범위를 넘으면 경고."""
-            _pg, _pd, w = self.pair_rows[com]
+            pg, pd, w = self.pair_rows[com]
             bad = self._pair_bad(com)
-            if bad:
-                w.setText("⚠ 외삽: " + ";  ".join(bad))
-                w.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
-            else:
-                sk = self._pair_sk(com)
-                nd = _decimals(*self.engine.axis_range(com)) + 1
-                w.setText(f"→ {com} {_fmt(self.values[com], nd)},  {sk} {_fmt(self.values[sk], nd)}")
-                w.setStyleSheet("")
+            sk = self._pair_sk(com)
+            nd = _decimals(*self.engine.axis_range(com)) + 1
+            w.setText(f"⚠ {pg.title[3:]} 외삽: " + ";  ".join(bad) if bad else "")
+            w.setVisible(bool(bad))
+            for c in (pg, pd):
+                c.note = f"모델 입력: {com} {_fmt(self.values[com], nd)}, {sk} {_fmt(self.values[sk], nd)}"
+                c.force_bad = bool(bad)
+                c.show_state()
 
         def _sync_rows(self) -> None:
             """self.values → 화면의 입력칸 (PG / PD 줄 포함)."""
@@ -1167,6 +1677,7 @@ if _QT:
                 return
             self.pending = True
             self._update_pending()
+            self.z_target()                # 수율 목표 요약도 바로 바뀌게
             try:
                 self._draw_strip(self.cond())
                 self.pred_title.setText("Vmin   ·   조건 변경됨 → [계산]")
@@ -1179,14 +1690,19 @@ if _QT:
             if self.pending:
                 self.btn_apply.setText("계산   (조건 바뀜)")
                 self.btn_apply.setStyleSheet(f"background:{C['warn']};")
-                self.pending_label.setText("미계산 조건 있음 · 표시값은 이전 조건")
+                self.pending_label.setText("미계산 조건 있음")
+                self.pending_label.setToolTip("오른쪽 표시값은 이전 조건입니다")
                 self.pending_label.setStyleSheet(f"color:{C['warn']};")
             else:
                 self.btn_apply.setText("계산")
                 self.btn_apply.setStyleSheet("")
-                self.pending_label.setText("[계산] = 전체 탭 갱신 (Ctrl+Enter)")
+                n = sum(c.is_changed for c in list(self.rows.values()) + [c for t in self.pair_rows.values()
+                                                                          for c in t[:2]]) if self.rows else 0
+                self.pending_label.setText((f"변경 {n}개" if n else "기준 조건") if self.rows else "")
+                self.pending_label.setToolTip("기준값과 다른 공정 변수 · Assist 수")
                 self.pending_label.setStyleSheet("")
-            self.btn_apply.setEnabled(bool(self.rows))
+            for b in [self.btn_apply] + self.cond_btns:
+                b.setEnabled(bool(self.rows))
 
         def apply_conditions(self) -> None:
             if self.focusWidget() is not None and isinstance(self.focusWidget(), QW.QLineEdit):
@@ -1203,6 +1719,15 @@ if _QT:
             return dict(self.values)
 
         def z_target(self) -> float:
+            z = self._read_z()
+            bad = self.z_label.text().startswith("⚠")
+            src = "⚠ 입력 오류" if bad else "직접 입력" if self.cb_z.isChecked() else \
+                f"{self.e_mb.text()} Mb · {self.e_yield.text()} %"
+            self.yield_fold.summary.setText(f"{src} &nbsp;<b style='color:{C['accent']}'>z {z:.2f}</b>")
+            self.yield_fold.summary.setStyleSheet(f"color:{C['warn']};" if bad else "")
+            return z
+
+        def _read_z(self) -> float:
             from core.studio_engine import z_from_yield
             self.yield_state = {"mb": self.e_mb.text(), "yield": self.e_yield.text(),
                                 "direct": self.cb_z.isChecked(), "z": self.e_z.text()}
@@ -2722,7 +3247,8 @@ if _QT:
             if not found:
                 QW.QMessageBox.information(self, "Vmin Studio",
                                            "이 설정의 work_dir/02_train 에서 model.pkl 을 찾지 못했습니다.\n"
-                                           "02_train.py 를 먼저 실행했는지, 실행 위치(work_dir 기준)를 확인하세요.")
+                                           "작업 폴더가 다르면 [모델 고르기] 에서 작업 폴더를 선택하세요.\n"
+                                           f"(지금 찾은 위치: {Path.cwd()})")
                 return
             self.set_node_config(p)
             self.pick_models(found)
@@ -2776,7 +3302,8 @@ if _QT:
                 if sel:
                     self.load_models(sel)
 
-        def load_models(self, paths: List[Path], label: Optional[str] = None) -> None:
+        def load_models(self, paths: List[Path], label: Optional[str] = None, replace: bool = False) -> None:
+            """replace: 새 모델을 하나라도 열었으면 전에 열려 있던 모델과 corner 를 모두 닫고 바꾼다."""
             from core.studio_engine import load_model
 
             def work(prog):
@@ -2792,6 +3319,14 @@ if _QT:
 
             def done(r):
                 slots, errs = r
+                if replace and slots:
+                    for n in list(self.engine.slots):
+                        self.engine.remove(n)
+                    self.colors.clear()
+                    self.corner_sets = {}
+                    self.last.clear()
+                    self.yield_state = None
+                    self.values = {}
                 for s in slots:
                     if any(o.path == s.path for o in self.engine.slots.values()):
                         continue
@@ -2801,11 +3336,7 @@ if _QT:
                         k += 1
                     s.name = name
                     self.engine.add(s)
-                rec = _load_recent()
-                rec["models"] = [str(s.path) for s in self.engine.slots.values()]
-                rec["per_temperature"] = self.per_temp
-                _save_recent(rec)
-                if not self.rows:          # 처음 연 모델이면 수율 목표를 그 모델 meta 에서
+                if not self.rows or replace:          # 처음 연 모델이면 수율 목표를 그 모델 meta 에서
                     self.yield_state = None
                 from core.studio_engine import find_corners
                 new = [c for c in find_corners([s.path for s in self.engine.slots.values()], self.per_temp)

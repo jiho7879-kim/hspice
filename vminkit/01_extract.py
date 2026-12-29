@@ -329,7 +329,7 @@ def write_report(df, iss, name: str, m: Dict[str, Any], cfg: Dict[str, Any], pat
 
 def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="1단계: PrimeSim 결과 → 학습 데이터셋")
-    ap.add_argument("--config", required=True, help="노드 설정 JSON")
+    ap.add_argument("--config", required=True, help="node/cell/PDK (예: 8nm/HD/LPP_v1.1) 또는 설정 JSON")
     ap.add_argument("--mode", default="all", help="read / write / all (설정의 modes 이름)")
     ap.add_argument("--workers", type=int, default=1, help="병렬 프로세스 수")
     ap.add_argument("--save-samples", action="store_true", help="덱별 원시 MC 표본을 npz 로 저장")
