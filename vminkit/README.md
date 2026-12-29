@@ -261,7 +261,7 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
   cn = (PG+PD)/2, sk = (PG−PD)/2 로 바꿔 넣는다 (local, mobility 도 같은 식, 덱 정의 PG = 공통 + skew, PD = 공통 − skew).
   PG−PD 차이가 skew 학습 범위의 2배(예: 40 mV)를 넘으면 외삽 경고. sweep / Contour 축은 모델 축(cn, sk) 그대로.
 - 값을 바꿔도 바로 계산하지 않는다. 왼쪽 아래 [계산] (Ctrl+Enter) 을 눌러야 모든 탭에 반영된다
-  (바뀐 뒤 아직 계산 안 했으면 버튼이 주황색).
+  (바뀐 뒤 아직 계산 안 했으면 버튼이 주황색, 이전 Vmin 값은 흐리게).
 - Assist
   - WLUD (read assist) = 모델 입력축 `wl_ratio` (VWL / VDD). read·write 둘 다에 학습된 대로 반영된다.
   - NBL (write assist, %) = 학습 데이터에 없는 가상 축. write 의 z = (μ + Vop × NBL%) / σ, read 에는 영향 없음.
@@ -290,7 +290,7 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
 - 탭
   - 현재 조건 Vmin: 조건 한 점의 모드별 Vmin(모델 불확도 ±1σ), 칩 Vmin(= 모드 중 가장 높은 값),
     corner 별 Vmin 표, μ / σ / z 의 Vop 곡선 (Worst 기준이면 그 모드의 worst corner 점에서).
-    공정 조건 detail 줄은 표시하지 않는다 (Vop 곡선을 크게).
+    위 한 줄에 Vmin 값(왼쪽)과 corner 표(오른쪽), 나머지 높이는 모두 Vop 곡선. 창 폭이 1360 px 보다 좁으면 위아래로 놓인다.
   - 단일축: 한 축만 움직일 때 Vmin, 목표 Vmin 을 만족하는 구간 (1축 inverse).
   - Assist 평가: 세로 WLUD (위 = 1.00), 가로 NBL 또는 CPL 선택 (왼쪽 = 0 %), 1 % 격자에서 목표 Vmin pass(파랑) / fail(진회색)
     heatmap. 기준 [TT | Worst corner], 보기 Vmin(모드 max) 또는 모드 하나, WLUD 하한·NBL 상한 입력,

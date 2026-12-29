@@ -479,8 +479,20 @@ def gui_smoke(found) -> None:
         app.processEvents()
         QtCore_sleep(10)
     assert win.pending and win.kpi["read_all"]["val"].text() == before
+    assert not win.kpi["read_all"]["val"].isEnabled()      # 이전 조건 값은 흐리게
     win.apply_conditions()                     # [계산]
     assert not win.pending and win.kpi["read_all"]["val"].text() != before
+    assert win.kpi["read_all"]["val"].isEnabled()
+    # Vmin 값과 corner 표는 좌우로, 좁은 창에서는 위아래로
+    D = QtWidgets.QBoxLayout.Direction
+    win.resize(1440, 900)
+    app.processEvents()
+    assert win.pred_top.direction() == D.LeftToRight
+    assert win.cv_pred.height() > 0.45 * win.height(), win.cv_pred.height()
+    win.resize(1120, 720)
+    app.processEvents()
+    assert win.pred_top.direction() == D.TopToBottom
+    win.resize(1440, 900)
     win.refresh()
     # PG / PD 입력: cn = (PG+PD)/2, sk = (PG-PD)/2, skew 범위 밖이면 경고
     pg.set_value(20)
@@ -489,7 +501,6 @@ def gui_smoke(found) -> None:
     assert "외삽" not in warn.text()
     pd.set_value(-30)                          # PG-PD = 50 > 2 × sk 범위(약 40)
     assert "외삽" in warn.text(), warn.text()
-    assert "PG Vt shift" in win.cond_strip.text()
     win.reset_values()
     assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
     panel_ok(win)
