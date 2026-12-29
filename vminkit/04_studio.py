@@ -92,8 +92,9 @@ QLabel#h2 {{ font-size: 11.5pt; font-weight: 700; }}
 QLabel#bold {{ font-weight: 700; }}
 QLabel#muted {{ color: {c['muted']}; font-size: 9pt; }}
 QLabel#subtle {{ color: {c['subtle']}; font-size: 8.5pt; }}
-QLabel#kpi {{ font-size: 24pt; font-weight: 700; }}
-QLabel#kpibad {{ font-size: 24pt; font-weight: 700; color: {c['bad']}; }}
+QLabel#kpi {{ font-size: 16pt; font-weight: 700; }}
+QLabel#kpibad {{ font-size: 16pt; font-weight: 700; color: {c['bad']}; }}
+QLabel#kpi:disabled, QLabel#kpibad:disabled {{ color: {c['subtle']}; }}
 QLabel#flag {{ color: {c['warn']}; font-size: 8.5pt; font-weight: 600; }}
 QPushButton {{ background: {c['surface']}; border: 1px solid {c['border_strong']}; border-radius: 6px;
                padding: 6px 14px; }}
@@ -791,7 +792,7 @@ if _QT:
             self.edit.setProperty("bad", "true" if c.bad else "false")
             _repolish(self.edit)
             self.track.set_state(c.lo, c.hi, c.base, c.value, c.bad)
-            self.mid.setText("외삽" if c.bad else f"기준 {_fmt(c.base, c.nd)} · 학습 범위")
+            self.mid.setText("외삽" if c.bad else "")
             self.mid.setStyleSheet(f"color:{C['warn']}; font-weight:600;" if c.bad else "")
             self.btn.setVisible(c.is_changed)
 
@@ -1014,7 +1015,7 @@ if _QT:
             names = list(self.engine.slots)
             for n in names:
                 self.colors.setdefault(n, MODEL_COLORS[len(self.colors) % len(MODEL_COLORS)])
-            self.hdr_sub.setText(self._source_text() if names else "모델 없음")
+            self.hdr_sub.setText(self._source_text() if names else "")
             self._chips()
             while self.stack.count():
                 w = self.stack.widget(0)
@@ -1045,17 +1046,17 @@ if _QT:
         def _chips(self) -> None:
             lay = self.chip_lay
             self._clear_layout(lay)
+            self.chipbar.setVisible(bool(self.engine.slots))
             if not self.engine.slots:
-                lay.addWidget(_lab("불러온 모델이 없습니다", "subtle"))
-                lay.addStretch(1)
                 return
+            titles = [s.title for s in self.engine.slots.values()]
             lay.addWidget(_lab("모델", "section"))
             lay.addSpacing(4)
             for n, s in self.engine.slots.items():
                 chip = QW.QFrame()
                 chip.setObjectName("chip")
                 chip.setCursor(Qt.CursorShape.PointingHandCursor)
-                chip.setToolTip("누르면 모델 정보")
+                chip.setToolTip(f"{n}\n누르면 모델 정보")
                 cl = QW.QHBoxLayout(chip)
                 cl.setContentsMargins(10, 3, 6, 3)
                 cl.setSpacing(6)
@@ -1064,7 +1065,8 @@ if _QT:
                 cl.addWidget(dot)
                 t = s.title + (f"   {s.temperature:g}°C" if s.temperature is not None else "")
                 cl.addWidget(_lab(t, "bold"))
-                cl.addWidget(_lab(n, "subtle"))
+                if titles.count(s.title) > 1:      # 같은 모드 모델이 둘 이상일 때만 폴더 이름으로 구분
+                    cl.addWidget(_lab(n, "subtle"))
                 x = _btn("✕", lambda nm=n: self.remove_model(nm), "chipx")
                 x.setToolTip("이 모델 닫기")
                 cl.addWidget(x)
@@ -1083,7 +1085,6 @@ if _QT:
             inner.setObjectName("sideinner")
             l = QW.QVBoxLayout(inner)
             l.setContentsMargins(20, 18, 16, 18)
-            l.addWidget(_lab("모델을 먼저 불러오세요", "muted"))
             l.addStretch(1)
             self.side.setWidget(inner)
 
@@ -1108,7 +1109,6 @@ if _QT:
             """node → cell → PDK 트리. 첫 화면과 [모델 고르기] 창이 같이 쓴다."""
             from core import library
             l.addWidget(_lab("사용할 모델을 고르세요", "h2"))
-            l.addWidget(_lab("추천 모델 = 공용 폴더에 올려 둔 모델   ·   내 모델 = 내 작업 폴더에서 학습한 모델", "muted"))
             tr = QW.QTreeWidget()
             tr.setHeaderLabels(["node / cell / PDK", "모델", "학습일", ""])
             tr.setMinimumHeight(330)
@@ -1180,11 +1180,11 @@ if _QT:
                 tr.clear()
                 first: List[Any] = []
                 sh = library.shared_models()
-                group("추천 모델 (공용 폴더)", library.scan(sh), f"아직 올린 모델이 없습니다  ({sh})", first)
+                group("추천 모델 (공용 폴더)", library.scan(sh), f"없음  ({sh})", first)
                 # 작업 폴더에서 실행했으면 그 안의 work/ 를, work/ 나 그 아래를 골랐으면 그 폴더를 본다
                 root = self.work / "work" if (self.work / "work").is_dir() else self.work
                 group("내 모델 (작업 폴더)", library.scan(root, exclude=sh),
-                      "이 폴더에 학습한 모델이 없습니다. 아래에서 작업 폴더를 선택하세요", first)
+                      "없음", first)
                 tr.expandAll()
                 if first:
                     tr.setCurrentItem(first[0])
@@ -1444,7 +1444,8 @@ if _QT:
             self.cb_corr.currentIndexChanged.connect(lambda i: self._on_corr(self.corr_keys[i]))
             row.addWidget(self.cb_corr, 1)
             l.addLayout(row)
-            if self.engine.slots:
+            if any(sl.corr is not None or any(k in (sl.corr_note or "") for k in ("다른 모델", "읽지 못함"))
+                   for sl in self.engine.slots.values()):
                 def short(sl) -> str:
                     if sl.corr is None:
                         return "읽기 실패" if "읽지 못함" in (sl.corr_note or "") else "파일 없음"
@@ -1482,7 +1483,7 @@ if _QT:
                 self.corner_label.setText("<br>".join(lines))
                 self.corner_label.setToolTip("\n".join(d["path"] for d in self.corner_sets.values()))
             else:
-                self.corner_label.setText("corners.json 없음 (TT 만)")
+                self.corner_label.setText("corners.json 없음")
                 self.corner_label.setToolTip("")
             self.e_improve.setEnabled(bool(self.corner_sets))
             self._corner_head()
@@ -1498,13 +1499,12 @@ if _QT:
                              if d.get("temperature_C") is not None})
                 if ts:
                     parts.append("/".join(f"{t:g}" for t in ts) + "°C")
-                parts.append(f"개선 {_fmt(self.improve, 2)} %")
+                if self.improve:
+                    parts.append(f"개선 {_fmt(self.improve, 2)} %")
             else:
-                parts.append("없음 (TT 만)")
+                parts.append("없음")
             if any(sl.corr is not None for sl in slots):
                 parts.append({"worst": "보정 Worst", "on": "보정 후", "off": "보정 전"}[self.engine.corr_mode])
-            else:
-                parts.append("보정 없음")
             warn = "⚠" in self.corner_label.text() or any(
                 k in (sl.corr_note or "") for sl in slots for k in ("다른 모델", "읽지 못함"))
             self.corner_fold.summary.setText(("⚠ " if warn else "") + " · ".join(parts))
@@ -1678,11 +1678,6 @@ if _QT:
             self.pending = True
             self._update_pending()
             self.z_target()                # 수율 목표 요약도 바로 바뀌게
-            try:
-                self._draw_strip(self.cond())
-                self.pred_title.setText("Vmin   ·   조건 변경됨 → [계산]")
-            except (AttributeError, RuntimeError):
-                pass
 
         def _update_pending(self) -> None:
             if not hasattr(self, "btn_apply"):
@@ -1690,17 +1685,19 @@ if _QT:
             if self.pending:
                 self.btn_apply.setText("계산   (조건 바뀜)")
                 self.btn_apply.setStyleSheet(f"background:{C['warn']};")
-                self.pending_label.setText("미계산 조건 있음")
-                self.pending_label.setToolTip("오른쪽 표시값은 이전 조건입니다")
-                self.pending_label.setStyleSheet(f"color:{C['warn']};")
+                self.pending_label.setText("")
             else:
                 self.btn_apply.setText("계산")
                 self.btn_apply.setStyleSheet("")
                 n = sum(c.is_changed for c in list(self.rows.values()) + [c for t in self.pair_rows.values()
                                                                           for c in t[:2]]) if self.rows else 0
-                self.pending_label.setText((f"변경 {n}개" if n else "기준 조건") if self.rows else "")
+                self.pending_label.setText(f"변경 {n}개" if n else "")
                 self.pending_label.setToolTip("기준값과 다른 공정 변수 · Assist 수")
-                self.pending_label.setStyleSheet("")
+            try:                               # 아직 다시 계산하지 않은 값은 흐리게
+                for k in getattr(self, "kpi", {}).values():
+                    k["val"].setEnabled(not self.pending)
+            except RuntimeError:               # 탭을 다시 만드는 중
+                pass
             for b in [self.btn_apply] + self.cond_btns:
                 b.setEnabled(bool(self.rows))
 
@@ -1721,6 +1718,7 @@ if _QT:
         def z_target(self) -> float:
             z = self._read_z()
             bad = self.z_label.text().startswith("⚠")
+            self.z_label.setVisible(bad)       # z 값은 제목 줄에 있다
             src = "⚠ 입력 오류" if bad else "직접 입력" if self.cb_z.isChecked() else \
                 f"{self.e_mb.text()} Mb · {self.e_yield.text()} %"
             self.yield_fold.summary.setText(f"{src} &nbsp;<b style='color:{C['accent']}'>z {z:.2f}</b>")
@@ -1735,14 +1733,14 @@ if _QT:
             try:
                 if self.cb_z.isChecked():
                     z = float(self.e_z.text())
-                    self.z_label.setText(f"z = {z:.3f}  (직접 입력)")
+                    self.z_label.setText(f"z = {z:.3f}")
                     return z
                 mb, y = float(self.e_mb.text()), float(self.e_yield.text()) / 100
                 if not (mb > 0 and 0 < y < 1):
                     raise ValueError
                 z = z_from_yield(mb, y)
                 self.e_z.setText(_fmt(z, 3))
-                self.z_label.setText(f"z = {z:.3f}  ({_fmt(mb, 3)} Mb, yield {_fmt(y * 100, 4)} %)")
+                self.z_label.setText(f"z = {z:.3f}")
                 return z
             except ValueError:
                 try:
@@ -1774,85 +1772,54 @@ if _QT:
                 build(lay)
                 self.tabs.addTab(t, title)
 
-        def _bar(self, title: str, sub: str = ""):
-            """카드 머리줄: 제목/설명 왼쪽, 버튼 넣을 오른쪽 레이아웃."""
+        def _bar(self, title: str):
+            """카드 머리줄: 제목 왼쪽, 버튼 넣을 오른쪽 레이아웃."""
             row = QW.QHBoxLayout()
-            left = QW.QVBoxLayout()
-            left.setSpacing(2)
-            left.addWidget(_lab(title, "h2"))
-            if sub:
-                left.addWidget(_lab(sub, "muted", wrap=True))
-            row.addLayout(left, 1)
+            row.addWidget(_lab(title, "bold"), 1)
             return row
 
         # ---- 예측 ----
         def _build_pred(self, lay) -> None:
-            # 이 탭이 '조건 한 점' 이라는 것을 맨 위에서 보여 준다 (Contour 는 평면 전체)
-            card = QW.QFrame()
-            card.setObjectName("card")
-            card.setStyleSheet(f"QFrame#card {{ background:{C['accent_soft']}; border:1px solid #D5DCF8; }}")
-            cl = QW.QHBoxLayout(card)
-            cl.setContentsMargins(16, 10, 16, 10)
-            cl.setSpacing(14)
-            pin = _lab("◉")
-            pin.setStyleSheet(f"color:{C['accent']}; font-size:18pt; background:transparent;")
-            cl.addWidget(pin, 0, Qt.AlignmentFlag.AlignTop)
-            col = QW.QVBoxLayout()
-            col.setSpacing(4)
-            self.pred_title = _lab("Vmin", "h2")
-            col.addWidget(self.pred_title)
-            self.pred_desc = _lab("", "muted", wrap=True)
-            col.addWidget(self.pred_desc)
-            self.cond_strip = _lab("", wrap=True)
-            self.cond_strip.setTextFormat(Qt.TextFormat.RichText)
-            self.cond_strip.setVisible(False)     # 조건 detail 은 표시 안 함 (아래 Vop 곡선을 크게)
-            col.addWidget(self.cond_strip)
-            cl.addLayout(col, 1)
-            tr = QW.QHBoxLayout()
-            self._basis_toggle(tr)
-            tr.addSpacing(10)
-            tr.addWidget(_btn("CSV 내보내기", self.save_point, "small"))
-            cl.addLayout(tr)
-            cl.setAlignment(tr, Qt.AlignmentFlag.AlignTop)
-            lay.addWidget(card)
-
-            kr = QW.QHBoxLayout()
-            kr.setSpacing(10)
+            # 위 한 줄: 왼쪽 = Read / Write / Vmin, 오른쪽 = Global corner 표. 나머지 높이는 모두 Vop 곡선.
+            self.pred_top = QW.QHBoxLayout()
+            self.pred_top.setSpacing(10)
+            lay.addLayout(self.pred_top)
+            card, cl = _card((14, 10, 14, 10))
+            row = QW.QHBoxLayout()
+            self._basis_toggle(row)
+            row.addStretch(1)
+            row.addWidget(_btn("CSV 내보내기", self.save_point, "small"))
+            cl.addLayout(row)
+            g = QW.QGridLayout()
+            g.setHorizontalSpacing(12)
+            g.setVerticalSpacing(2)
+            g.setColumnStretch(3, 1)
+            cl.addLayout(g, 1)
             self.kpi: Dict[str, Dict[str, Any]] = {}
             names = list(self.engine.slots)
-            for n in names + (["__chip__"] if len(names) > 1 else []):
-                card, cl = _card((16, 12, 16, 14), 2)
+            for i, n in enumerate(names + (["__chip__"] if len(names) > 1 else [])):
                 bar = QW.QFrame()
-                bar.setFixedHeight(3)
-                col = C["text"] if n == "__chip__" else self.colors[n]
-                bar.setStyleSheet(f"background:{col}; border:none; border-radius:1px;")
-                cl.addWidget(bar)
-                cl.addSpacing(6)
+                bar.setFixedSize(3, 20)
+                bar.setStyleSheet(f"background:{C['text'] if n == '__chip__' else self.colors[n]}; border:none;")
                 if n == "__chip__":
-                    title = "Vmin   (Read / Write max)"
+                    title = "Vmin"
                 else:
                     s = self.engine.slots[n]
-                    title = s.title + (f"   ·   {s.temperature:g}°C" if s.temperature is not None else "")
-                cl.addWidget(_lab(title, "bold"))
-                val = _lab("—", "kpi")
-                sub = _lab("", "muted")
-                badge = _lab("")
-                br = QW.QHBoxLayout()
-                br.addWidget(badge)
-                br.addStretch(1)
-                cl.addWidget(val)
-                cl.addWidget(sub)
-                cl.addSpacing(6)
-                cl.addLayout(br)
-                kr.addWidget(card, 1)
-                self.kpi[n] = {"val": val, "sub": sub, "badge": badge}
-            lay.addLayout(kr)
+                    title = s.title + (f"  {s.temperature:g}°C" if s.temperature is not None else "")
+                k = {"val": _lab("—", "kpi"), "sub": _lab("", "muted"), "badge": _lab("")}
+                k["badge"].setVisible(False)
+                name = _lab(title, "bold")
+                if n == "__chip__":
+                    name.setToolTip("Read / Write 중 높은 값")
+                for j, w in enumerate((bar, name, k["val"], k["sub"], k["badge"])):
+                    g.addWidget(w, i, j, Qt.AlignmentFlag.AlignVCenter)
+                self.kpi[n] = k
+            self.pred_top.addWidget(card)
 
-            # Global corner 판정 (corners.json 이 있을 때)
-            self.corner_card, cl = _card((16, 10, 16, 10))
-            row = self._bar("Global corner 판정", "")
-            self.corner_head = row.itemAt(0).layout().itemAt(0).widget()
-            cl.addLayout(row)
+            # Global corner 표 (corners.json 이 있을 때)
+            self.corner_card, cl = _card((14, 10, 14, 10))
+            self.corner_head = _lab("Global corner Vmin (V)", "bold")
+            cl.addWidget(self.corner_head)
             self.corner_table = QW.QTableWidget()
             self.corner_table.verticalHeader().setVisible(False)
             self.corner_table.setEditTriggers(QW.QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -1860,49 +1827,31 @@ if _QT:
             self.corner_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.corner_table.setSelectionMode(QW.QAbstractItemView.SelectionMode.NoSelection)
             cl.addWidget(self.corner_table)
-            lay.addWidget(self.corner_card)
+            cl.addStretch(1)
+            self.pred_top.addWidget(self.corner_card, 1)
+            self._pred_flow()
 
             card, cl = _card((14, 12, 14, 8))
-            row = self._bar("Vop 곡선", "μ, σ 는 GP 예측 (띠 = 모델 불확도 ±1σ). z = μ/σ 가 목표 z 를 넘는 Vop 가 Vmin.")
+            row = self._bar("Vop 곡선")
             row.addWidget(_btn("곡선 CSV", self.save_curves, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_pred.fig, "vop_curves"), "small"))
             cl.addLayout(row)
             self.cv_pred = Canvas((10, 3.6))
+            self.cv_pred.setToolTip("띠 = 모델 불확도 ±1σ")
             cl.addWidget(self.cv_pred, 1)
             lay.addWidget(card, 1)
 
-        def _draw_strip(self, cond: Dict[str, float]) -> None:
-            from core.studio_engine import PGPD_PAIRS, axis_label, axis_unit, to_pgpd
-            parts = []
-            skews = {pp[1]: pp for pp in PGPD_PAIRS if pp[0] in self.pair_rows}
-            for a, v in cond.items():
-                if a in skews:
-                    continue
-                if a in self.pair_rows:              # PG / PD 입력 모드: PG, PD 로 보여 준다
-                    com, sk, what, unit = next(pp for pp in PGPD_PAIRS if pp[0] == a)
-                    g, d = to_pgpd(v, cond[sk])
-                    g0, d0 = to_pgpd(self.engine.default_value(com), self.engine.default_value(sk))
-                    bad = bool(self._pair_bad(com))
-                    nd = self.pair_rows[com][0].nd
-                    u = " mV" if unit == "mV" else ""
-                    for side, x, x0 in (("PG", g, g0), ("PD", d, d0)):
-                        ch = abs(x - x0) > 1e-12
-                        bg, fg = ((C["warn_soft"], C["warn"]) if bad else
-                                  (C["accent"], "#FFFFFF") if ch else (C["surface"], C["muted"]))
-                        parts.append(f"<span style='background:{bg}; color:{fg}; font-weight:{700 if ch else 400};'>"
-                                     f"&nbsp;{side} {what} = {_fmt(x, nd)}{u}&nbsp;</span>")
-                    continue
-                r = self.rows.get(a)
-                nd = r.nd if r else 3
-                u = {"mV": " mV", "%": " %"}.get(axis_unit(a), "")
-                changed = abs(v - self.engine.default_value(a)) > 1e-12
-                out = r is not None and r.extrap and (v < r.lo - 1e-9 or v > r.hi + 1e-9)
-                bg, fg = ((C["warn_soft"], C["warn"]) if out else
-                          (C["accent"], "#FFFFFF") if changed else (C["surface"], C["muted"]))
-                w = "700" if changed else "400"
-                parts.append(f"<span style='background:{bg}; color:{fg}; font-weight:{w};'>"
-                             f"&nbsp;{axis_label(a)} = {_fmt(v, nd)}{u}&nbsp;</span>")
-            self.cond_strip.setText("&nbsp; ".join(parts))
+        def _pred_flow(self) -> None:
+            """창이 좁으면 Vmin 값과 corner 표를 위아래로 놓는다."""
+            D = QW.QBoxLayout.Direction
+            self.pred_top.setDirection(D.LeftToRight if self.width() >= 1360 else D.TopToBottom)
+
+        def resizeEvent(self, ev) -> None:  # noqa: N802
+            super().resizeEvent(ev)
+            try:
+                self._pred_flow()
+            except (AttributeError, RuntimeError):      # 탭을 아직 안 만들었거나 다시 만드는 중
+                pass
 
         def _draw_corners(self, cond: Dict[str, float], z_t: float) -> Optional[Dict[str, Any]]:
             """TT + Global corner 점의 Vmin 표 (corners.json 이 있으면 기준과 상관없이 보여 준다)."""
@@ -1933,7 +1882,7 @@ if _QT:
                              (wc, w), r["names"].index(wc)))
             if len(names) > 1:
                 chip_w = max(wv)
-                rows.append(("Vmin  (Read / Write max)", list(r["chip"]),
+                rows.append(("Vmin", list(r["chip"]),
                              ("", chip_w if np.isfinite(chip_w) else np.nan), None))
             heads = ["", *r["names"], "Worst"]
             t.setColumnCount(len(heads))
@@ -1964,8 +1913,8 @@ if _QT:
             t.resizeRowsToContents()
             hh = max(hd.height(), hd.sizeHint().height())
             t.setFixedHeight(hh + t.verticalHeader().length() + 2 * t.frameWidth() + 4)
-            self.corner_head.setText(f"Global corner Vmin (V)   ·   Global 개선 {_fmt(self.improve, 2)} %   ·   "
-                                     f"Worst = Read FSG / Write SFG")
+            self.corner_head.setText("Global corner Vmin (V)" + (f"  ·  개선 {_fmt(self.improve, 2)} %" if self.improve
+                                                                else ""))
             return r
 
         def _pred_points(self, cond: Dict[str, float], cr: Optional[Dict[str, Any]]) -> Dict[str, tuple]:
@@ -1986,19 +1935,11 @@ if _QT:
 
         def _draw_pred(self, z_t: float) -> None:
             import numpy as np
-            from core.studio_engine import status_text
+            from core.studio_engine import axis_label, status_text
             vlo, vhi = self.engine.vop_bounds()
             cond = self.cond()
-            self._draw_strip(cond)
             cr = self._draw_corners(cond, z_t)
             worst = self._by_mode() is not None
-            if worst:
-                self.pred_title.setText("Vmin   ·   Worst corner")
-                self.pred_desc.setText(f"공정 shift window 내 worst Vmin.  Read FSG / Write SFG  "
-                                       f"(Global 개선 {_fmt(self.improve, 2)} %)")
-            else:
-                self.pred_title.setText("Vmin   ·   TT")
-                self.pred_desc.setText("설정 공정 point 의 Vmin.")
             pts = self._pred_points(cond, cr)
             res = {n: self.engine.curves(s, pts[n][1], z_t) for n, s in self.engine.slots.items()}
             self.last["curves"] = res
@@ -2010,40 +1951,28 @@ if _QT:
                 k["val"].setText(status_text(r["vmin"], r["censored"], vlo, vhi))
                 k["val"].setObjectName("kpibad" if fail else "kpi")
                 _repolish(k["val"])
-                if r["censored"]:
-                    k["sub"].setText(f"Vop {vlo:g} V 에서 통과 (하한)")
-                elif fail:
-                    k["sub"].setText(f"Vop {vhi:g} V 까지 미달 (fail)")
+                if r["censored"] or fail:
+                    sub = ""                       # 값 자체가 ≤ 하한 / > 상한
                 else:
                     lo = r["vmin_lo"] if np.isfinite(r["vmin_lo"]) else vlo
                     hi = r["vmin_hi"]
-                    ht = f"{hi:.3f}" if np.isfinite(hi) else f">{vhi:g}"
-                    k["sub"].setText(f"±1σ  {lo:.3f} ~ {ht} V")
-                if worst:
-                    k["sub"].setText(f"<b>{pts[n][0]}</b>   ·   " + k["sub"].text())
+                    sub = f"±1σ  {lo:.3f} ~ " + (f"{hi:.3f}" if np.isfinite(hi) else f">{vhi:g}")
+                k["sub"].setText("  ".join(x for x in (f"<b>{pts[n][0]}</b>" if worst else "", sub) if x))
                 bad = self.engine.out_of_range(s, pts[n][1])
-                _badge(k["badge"], "warn" if bad else "ok", ("외삽: " + ", ".join(bad)) if bad else "학습 범위 안")
+                _badge(k["badge"], "warn", "외삽" if bad else "")
+                k["badge"].setToolTip("학습 범위 밖: " + ", ".join(axis_label(a) for a in bad) if bad else "")
                 eff[n] = vlo if r["censored"] else r["vmin"]
             self.last["pred"] = {"cond": dict(cond), "z": z_t, "basis": "Worst corner" if worst else "TT",
                                  "pts": pts, "res": res, "corner": cr, "improve": self.improve}
             if "__chip__" in self.kpi:
                 k = self.kpi["__chip__"]
                 if any(not np.isfinite(v) for v in eff.values()):
-                    failing = [self.engine.slots[n].title for n, v in eff.items() if not np.isfinite(v)]
                     k["val"].setText(f"> {vhi:g} V")
                     k["val"].setObjectName("kpibad")
-                    k["sub"].setText("fail: " + ", ".join(failing))
-                    _badge(k["badge"], "bad", "목표 수율 미달")
                 else:
                     nb = max(eff, key=lambda n: eff[n])
-                    cens = all(res[n]["censored"] for n in eff)
-                    k["val"].setText(status_text(eff[nb], cens, vlo, vhi))
+                    k["val"].setText(status_text(eff[nb], all(res[n]["censored"] for n in eff), vlo, vhi))
                     k["val"].setObjectName("kpi")
-                    others = [f"{self.engine.slots[n].title} {status_text(res[n]['vmin'], res[n]['censored'], vlo, vhi)}"
-                              for n in eff if n != nb]
-                    k["sub"].setText("다른 모드:  " + ",  ".join(others))
-                    _badge(k["badge"], "info", f"결정: {self.engine.slots[nb].title}"
-                                                       + (f" @ {pts[nb][0]}" if worst else ""))
                 _repolish(k["val"])
 
             fig = self.cv_pred.fig
@@ -2117,6 +2046,7 @@ if _QT:
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
             self.sw_result = _lab("", wrap=True)
+            self.sw_result.setVisible(False)
             cl.addWidget(self.sw_result)
             self.cv_sw = Canvas((10, 4.2))
             cl.addWidget(self.cv_sw, 1)
@@ -2162,7 +2092,7 @@ if _QT:
             if len(res) > 1:
                 ax.plot(xs, chip, color=C["text"], lw=1.4, ls="--", label="Vmin")
             ax.axhspan(vb[0] - 0.05, vb[0], color="#ECEFF4", lw=0)
-            ax.text(xs[0], vb[0], " ≤ Vop lower bound (censored)", va="top", fontsize=7, color=C["muted"])
+            ax.text(xs[0], vb[0], f" ≤ {vb[0]:g} V", va="top", fontsize=7, color=C["muted"])
             unit = axis_unit(a)
             if tgt is not None:
                 ax.axhline(tgt, color=C["bad"], lw=1.2, ls="--")
@@ -2175,10 +2105,10 @@ if _QT:
                 nd = _decimals(xs[0], xs[-1])
                 u = f" {unit}" if unit == "mV" else ""
                 if segs:
-                    lines.append(f"<b>[{basis}] 목표 {tgt:.3f} V 를 만족하는 {axis_label(a)} 구간:</b>  " +
+                    lines.append(f"<b>Vmin ≤ {tgt:.3f} V:</b>  {axis_label(a)} " +
                                  ",  ".join(f"[{_fmt(s0, nd)}, {_fmt(s1, nd)}]" for s0, s1 in segs) + u)
                 else:
-                    lines.append(f"<b>[{basis}] 이 범위에서는 {axis_label(a)} 만 움직여서 목표 {tgt:.3f} V 를 만족할 수 없습니다.</b>")
+                    lines.append(f"<b>Vmin ≤ {tgt:.3f} V:</b>  없음")
             cur = cond[a]
             ax.axvline(cur, color=C["muted"], lw=1, ls=":")
             ax.text(cur, vb[1] + 0.04, f" now {_fmt(cur, 3)}", fontsize=8, color=C["muted"], va="top")
@@ -2189,7 +2119,8 @@ if _QT:
             bt = "TT" if basis == "TT" else "worst corner: read FSG / write SFG"
             ax.set_title(f"Vmin vs {axis_label(a)}   [{bt}]   (others fixed, target z = {z_t:.2f})", loc="left")
             ax.legend(loc="upper left")
-            self.sw_result.setText("<br>".join(lines) or f"[{basis}] 목표 Vmin 을 입력하면 만족 구간을 계산합니다.")
+            self.sw_result.setText("<br>".join(lines))
+            self.sw_result.setVisible(bool(lines))
             self.cv_sw.draw()
             self.last["sweep"] = (a, xs, res, chip)
             self.last["sweep_basis"] = basis
@@ -2230,6 +2161,7 @@ if _QT:
                 for e in (lo_e, hi_e):
                     e.setAlignment(Qt.AlignmentFlag.AlignRight)
                     e.setFixedWidth(64)
+                    e.setToolTip("TT 대비 shift. 학습 범위 밖은 외삽")
                     e.returnPressed.connect(self.run_map)
                     e.textEdited.connect(lambda *_: self._mark_map_stale())
                 row2.addWidget(_lab(f"{key.upper()} 범위"))
@@ -2238,8 +2170,6 @@ if _QT:
                 row2.addWidget(hi_e)
                 row2.addSpacing(12)
                 self.mp_rng[key] = (cb, lo_e, hi_e)
-            row2.addWidget(_lab("(TT 대비 shift, 학습 범위 밖 = 외삽)", "subtle"))
-            row2.addSpacing(12)
             self.mp_abs = QW.QCheckBox("Vt 절대값으로 표시")
             self.mp_abs.setToolTip("corners.json 의 TT Vtsat 을 더해 NFET / PFET Vt 축을 절대값(mV)으로 그립니다")
             self.mp_abs.setChecked(True)
@@ -2311,7 +2241,7 @@ if _QT:
         def _mark_map_stale(self) -> None:
             self.dirty["map"] = True
             if "map" in self.last:
-                self.mp_result.setText("조건 변경됨 · [계산] 필요")
+                self.mp_result.setText("조건 변경됨")
                 self.mp_result.setVisible(True)
                 self.mp_result.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
 
@@ -2625,20 +2555,15 @@ if _QT:
             row.addStretch(1)
             row.addWidget(_btn("CSV 내보내기", self.save_assist, "small"))
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_as.fig, "assist"), "small"))
-            row2 = QW.QHBoxLayout()
-            row2.setSpacing(6)
-            card.layout().addLayout(row2)
-            row2.addWidget(_lab("격자 1 % · pass = Vmin ≤ 목표 · NBL / CPL 은 write 만 반영 · 가로가 아닌 assist 는 왼쪽 값",
-                                "subtle"))
-            row2.addSpacing(12)
             self.as_vals = QW.QCheckBox("셀 Vmin 표시 (mV)")
             self.as_vals.toggled.connect(lambda *_: self._redraw_assist())
-            row2.addWidget(self.as_vals)
-            row2.addStretch(1)
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
             self.as_result = _lab("", wrap=True)
-            cl.addWidget(self.as_result)
+            row = QW.QHBoxLayout()
+            row.addWidget(self.as_result, 1)
+            row.addWidget(self.as_vals)
+            cl.addLayout(row)
             self.cv_as = Canvas((10, 5))
             cl.addWidget(self.cv_as, 1)
             lay.addWidget(card, 1)
@@ -2664,7 +2589,7 @@ if _QT:
         def _mark_assist_stale(self) -> None:
             if "assist" in self.last and getattr(self, "as_result", None) is not None:
                 try:
-                    self.as_result.setText("조건 변경됨 · [계산] 필요")
+                    self.as_result.setText("조건 변경됨")
                     self.as_result.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
                 except RuntimeError:
                     pass
@@ -2814,18 +2739,13 @@ if _QT:
             # 요약: pass 셀 수, assist 없음(1.00, 0 %) 결과, WLUD 별 최소 NBL
             npass = int(P.sum())
             base = "pass" if P[0, 0] else "fail"
-            lines = [f"<b>[{'TT' if basis == 'TT' else 'Worst corner'}] pass {npass} / {P.size} 셀</b>"
+            lines = [f"<b>pass {npass} / {P.size}</b>"
                      f"   ·   assist 없음 (WLUD 1.00, {xname} 0 %): <b>{base}</b>"]
             if npass and not P[0, 0]:
                 cost = np.add.outer((1.0 - ws) * 100, ns)            # 두 assist 합 (%) 이 가장 작은 pass 셀
                 cost = np.where(P, cost, np.inf)
                 i, j = np.unravel_index(int(np.argmin(cost)), cost.shape)
-                lines.append(f"최소 assist pass 점: WLUD {ws[i]:.2f}, {xname} {ns[j]:g} %")
-            if Rl.any():
-                lines.append(f"read 가 Vmin 을 정한 칸 {int(Rl.sum())} / {Rl.size} (이 칸은 {xname} 를 바꿔도 같은 값, "
-                             f"write 만 보려면 보기 → Write)")
-            if basis != "TT":
-                lines.append("Worst 기준: 각 칸 = worst corner 점 Vmin (Contour 는 항상 TT 라 값이 다름)")
+                lines.append(f"최소 assist: WLUD {ws[i]:.2f}, {xname} {ns[j]:g} %")
             self.as_result.setText("   ·   ".join(lines))
             self.as_result.setStyleSheet("")
             self.cv_as.draw()
@@ -2882,7 +2802,8 @@ if _QT:
             row.addWidget(_btn("그림 저장", lambda: self.save_fig(self.cv_sens.fig, "sensitivity"), "small"))
             lay.addWidget(card)
             card, cl = _card((14, 10, 14, 8))
-            self.sens_note = _lab("[계산] → Tornado (ΔVmin) + 축별 margin (목표 Vmin 까지 여유).", "muted", wrap=True)
+            self.sens_note = _lab("", wrap=True)
+            self.sens_note.setVisible(False)       # 결과가 낡았을 때만 보인다
             cl.addWidget(self.sens_note)
             split = QW.QHBoxLayout()
             self.cv_sens = Canvas((7, 4.6))
@@ -2898,8 +2819,8 @@ if _QT:
             self.margin_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.margin_table.setSelectionMode(QW.QAbstractItemView.SelectionMode.NoSelection)
             side.addWidget(self.margin_table, 1)
-            side.addWidget(_lab("Vmin(Read / Write max) 이 목표에 닿기까지 한 축만 움직일 수 있는 양. "
-                                "* = 학습 범위 밖 (외삽)", "subtle", wrap=True))
+            self.margin_head.setToolTip("한 축만 움직일 때 Vmin (Read / Write 중 높은 값) 이 목표에 닿기까지 남은 양")
+            side.addWidget(_lab("* 외삽", "subtle"))
             split.addLayout(side, 2)
             cl.addLayout(split, 1)
             lay.addWidget(card, 1)
@@ -2942,9 +2863,7 @@ if _QT:
             self.last["sens"] = out["tornado"]
             self.last["sens_all"] = out
             res = out["tornado"]
-            self.sens_note.setText(f"Tornado: 한 축만 {out['swing']} 양 끝으로 → ΔVmin (TT, 나머지 축 = 왼쪽 값).   "
-                                   f"Margin: 목표 Vmin {out['target']:.3f} V 까지 여유.")
-            self.sens_note.setStyleSheet("")
+            self.sens_note.setVisible(False)
             self._fill_margin(out["margin"], out["target"])
             vb = self.engine.vop_bounds()
             fig = self.cv_sens.fig
@@ -3029,16 +2948,13 @@ if _QT:
 
         # ---- 일괄 예측 ----
         def _build_batch(self, lay) -> None:
-            card, cl = _card((16, 12, 16, 14))
-            cl.addWidget(_lab("조건 CSV → Vmin", "h2"))
-            cl.addWidget(_lab("열 이름이 축 이름(" + ", ".join(self.engine.axes()) + ")인 CSV 를 엽니다. "
-                              "없는 축은 왼쪽 패널 값으로 채우고, 다른 열(이름, 메모 등)은 그대로 둡니다.",
-                              "muted", wrap=True))
-            cl.addSpacing(6)
+            card, cl = _card((14, 10, 14, 10))
             row = QW.QHBoxLayout()
-            row.addWidget(_btn("CSV 열기", self.open_batch, "accent"))
+            b = _btn("CSV 열기", self.open_batch, "accent")
+            b.setToolTip("열 이름 = 축 이름 (" + ", ".join(self.engine.axes()) + "). 없는 축은 왼쪽 값으로 채움")
+            row.addWidget(b)
             row.addWidget(_btn("결과 저장", self.save_batch))
-            row.addWidget(_btn("빈 양식 저장 (현재 조건 1행)", self.save_batch_template))
+            row.addWidget(_btn("양식 저장", self.save_batch_template))
             row.addStretch(1)
             cl.addLayout(row)
             lay.addWidget(card)
@@ -3153,7 +3069,7 @@ if _QT:
             self.dirty["sweep"] = self.dirty["sens"] = True
             self._mark_map_stale()
             self._mark_assist_stale()
-            msg = "조건이 바뀌었습니다. [계산] 을 눌러 다시 그리세요."
+            msg = "조건 변경됨"
             for key, lab in (("sweep", "sw_result"), ("sens", "sens_note")):
                 w = getattr(self, lab, None)
                 if w is None or (key == "sweep" and "sweep" not in self.last) or \
@@ -3161,6 +3077,7 @@ if _QT:
                     continue
                 try:
                     w.setText(msg)
+                    w.setVisible(True)
                     w.setStyleSheet(f"color:{C['warn']}; font-weight:600;")
                 except RuntimeError:
                     pass
@@ -3271,7 +3188,6 @@ if _QT:
             l = QW.QVBoxLayout(dlg)
             l.setContentsMargins(24, 20, 24, 18)
             l.addWidget(_lab("불러올 모델", "h2"))
-            l.addWidget(_lab("_all = hold-out 없이 전체 데이터로 학습한 모델 (활용에 권장)", "muted"))
             l.addSpacing(8)
             modes: Dict[str, List[str]] = {}
             for p in found:
@@ -3287,6 +3203,8 @@ if _QT:
                     pass
                 cb = QW.QCheckBox(f"{p.parent.name}{info}")
                 cb.setChecked(p.parent.name in prefer)
+                if p.parent.name.endswith("_all"):
+                    cb.setToolTip("hold-out 없이 전체 데이터로 학습 (권장)")
                 l.addWidget(cb)
                 boxes.append((cb, p))
             l.addSpacing(10)
