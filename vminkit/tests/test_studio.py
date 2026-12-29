@@ -372,6 +372,57 @@ def one_assist_ok(win) -> None:
     print("  NBL / CPL 하나만 사용 OK")
 
 
+def map_basis_ok(win, wait) -> None:
+    """Contour: Vtsat 이 아닌 축이 있으면 기준 (TT / Worst corner) 의 Vmin. Vtsat 평면은 기준과 상관없이 점별 Vmin."""
+    import tempfile
+    import numpy as np
+    from core.studio_engine import extended_vmin
+    basis0, vb = win.basis, win.engine.vop_bounds()
+    assert all(w.isHidden() for w in win.mp_basis) and not win.mp_box.isHidden()
+    win.mp_n.setCurrentText("15")
+    for xa, ya in (("cn", "wl_ratio"), ("nbl", "wl_ratio")):       # 한 축만 Vtsat / 둘 다 아님
+        win.mp_x.setCurrentText(xa)
+        win.mp_y.setCurrentText(ya)
+        assert not any(w.isHidden() for w in win.mp_basis) and win.mp_box.isHidden()
+        chip = {}
+        for b in ("tt", "worst"):
+            win.set_basis(b)
+            win.last.pop("map")
+            win.run_map()
+            assert wait(lambda: not win.busy and "map" in win.last)
+            x, xs, y, ys, res, cond, z_t = win.last["map"]
+            assert (x, y) == (xa, ya) and (win.last["map_corner"][0] == "TT") == (b == "tt")
+            bm = win._by_mode()
+            assert (bm is None) == (b == "tt")
+            # 가로 한 줄 = 같은 기준의 단일축 결과
+            j = 7
+            sw = win.engine.sweep(dict(cond, **{ya: float(ys[j])}), xa, xs, z_t, by_mode=bm, improve_pct=win.improve)
+            for n, r in res.items():
+                assert np.allclose(extended_vmin(r, vb).reshape(15, 15)[j], extended_vmin(sw[n], vb), equal_nan=True,
+                                   atol=1e-6), (xa, b, n)
+            chip[b] = win.last["map_V"][1]
+            ax = win.cv_map.fig.axes[0]
+            assert ("worst corner" in ax.get_title(loc="left")) == (b == "worst")
+            assert not [t for t in ax.texts if "FSG" in t.get_text()]        # box 없음
+        ok = np.isfinite(chip["tt"]) & np.isfinite(chip["worst"])
+        assert np.abs(chip["worst"] - chip["tt"])[ok].max() > 0.005, xa
+    save, td = win._save_csv, tempfile.mkdtemp()
+    win._save_csv = lambda title, name: os.path.join(td, name)
+    win.save_map()
+    win._save_csv = save
+    assert "worst corner" in open(os.path.join(td, "vmin_contour.csv"), encoding="utf-8-sig").read()
+    win.mp_x.setCurrentText("cn")
+    win.mp_y.setCurrentText("pu")
+    win.last.pop("map")
+    win.run_map()                                                  # 기준이 Worst 여도 Vtsat 평면은 점별 Vmin
+    assert wait(lambda: not win.busy and "map" in win.last)
+    assert win.last["map_corner"][0] == "TT" and win.basis == "worst"
+    map_labels_match(win)
+    win.mp_n.setCurrentText("25")
+    win.set_basis(basis0)
+    print("  Contour 기준 (Vtsat 아닌 축: TT / Worst corner) OK")
+
+
 def assist_ok(win, wait) -> None:
     """Assist 평가: WLUD (위 = 1.00) × NBL (왼쪽 = 0 %) 1 % 격자, pass = Vmin ≤ 목표."""
     import numpy as np
@@ -576,6 +627,9 @@ def gui_smoke(found) -> None:
     win.mp_box.setChecked(False)              # corner box 끄기
     assert len(win.cv_map.fig.axes[0].lines) < n_box
     win.mp_box.setChecked(True)
+    vt_map = dict(win.last)
+    map_basis_ok(win, wait)
+    win._store_map(*vt_map["map"], *vt_map["map_corner"], vt_map["map_raw"])
     assist_ok(win, wait)
     # CSV: Contour = 격자 전체 + Global corner 점
     import tempfile

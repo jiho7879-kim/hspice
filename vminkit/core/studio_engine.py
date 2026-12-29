@@ -701,11 +701,13 @@ class Engine:
         return any(s.corr is not None for s in self.slots.values())
 
     def plane_uncorrected(self, cond: Dict[str, float], xa: str, xs: np.ndarray, ya: str, ys: np.ndarray,
-                          z_target: float, progress: Optional[Callable[[float], None]] = None) -> Dict[str, VminResult]:
+                          z_target: float, progress: Optional[Callable[[float], None]] = None,
+                          by_mode: Optional[Dict[str, Dict[str, Any]]] = None,
+                          improve_pct: float = 0.0) -> Dict[str, VminResult]:
         """보정 전 (메인 모델 그대로) 평면 — 보정 후와 겹쳐 비교용."""
         self._tl.corr = "off"          # 이 스레드에서만 (GUI 의 선택값은 건드리지 않음)
         try:
-            return self.plane(cond, xa, xs, ya, ys, z_target, progress)
+            return self.plane(cond, xa, xs, ya, ys, z_target, progress, by_mode, improve_pct)
         finally:
             self._tl.corr = None
 
