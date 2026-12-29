@@ -2,7 +2,7 @@
 
 순서 (덱을 먼저 전부 만들고, 시뮬레이션은 한꺼번에 제출해서 한 번만 기다린다):
   1. 덱 생성        학습 덱(mode 마다) · Vtsat corner 덱(25 °C + mode 온도) · signoff corner MC 덱(mode 마다)
-  2. 시뮬레이션     위 덱 중 결과가 없는 것만 primesim_sub 로 제출 → 결과가 다 나올 때까지 기다림
+  2. 시뮬레이션     위 덱 중 결과가 없는 것만 primesim_sub 로 제출 → 결과가 다 나올 때까지 기다리며 부산물 정리
   3. 결과 추출      01_extract (mode 마다) · 00c_corners extract (온도마다) · 00d_corner_mc extract
   4. 학습           02_train (mode 마다, 검증용 15 % hold-out)
   5. 평가           03_evaluate
@@ -11,7 +11,7 @@ corner 단계는 설정의 corners.template 파일이 있을 때만 넣는다.
 
 끝났는지 판단 (파일이 있으면 끝난 것으로 본다):
   덱 생성      conditions_<mode>.csv / VTSAT_*.in / corner_conditions_<mode>.csv
-  시뮬레이션   폴더의 모든 덱에 결과(.mt0/.md0 ...)가 있음
+  시뮬레이션   모든 덱의 job 이 끝났고 결과(.mt0/.md0 ...)의 내용이 완전함 (core/jobs.py)
   추출         dataset_<mode>.csv / corners.json / 00d_corner_mc/<mode>/dataset_<mode>.csv
   학습         02_train/<mode>/model.pkl
   평가         03_evaluate/<mode>/eval.md
@@ -21,7 +21,6 @@ corner 단계는 설정의 corners.template 파일이 있을 때만 넣는다.
 from __future__ import annotations
 
 import importlib
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -66,17 +65,10 @@ def corners_enabled(cfg: Dict[str, Any]) -> bool:
     return bool(t) and Path(t).is_file()
 
 
-def deck_status(d: Path, pattern: str) -> Dict[str, int]:
-    sim = _mod("00s_simulate")
-    decks = sorted(d.glob(pattern)) if d.is_dir() else []
-    return {"decks": len(decks), "done": sum(1 for p in decks if sim.has_result(p))}
-
-
 def build_plan(cfg: Dict[str, Any], cfg_path: str) -> List[Step]:
     wd = Path(cfg["work_dir"])
     c = ["--config", cfg_path]
     modes = list(cfg["modes"])
-    pat = cfg["deck"]["pattern"]
     steps: List[Step] = []
     use_corner = corners_enabled(cfg)
     cor = _mod("00c_corners") if use_corner else None
@@ -115,11 +107,13 @@ def build_plan(cfg: Dict[str, Any], cfg_path: str) -> List[Step]:
             uniq.append(d)
 
     def sim_done(dirs=uniq) -> bool:
-        for d in dirs:
-            s = deck_status(d, pat)
-            if s["decks"] == 0 or s["done"] < s["decks"]:
-                return False
-        return True
+        if not all(d.is_dir() for d in dirs):
+            return False
+        tr = _mod("00s_simulate").make_tracker(cfg, dirs)
+        if not all(f.decks for f in tr.folders):
+            return False
+        cl = tr.classify()
+        return not any(cl[k] for k in cl if k in ("active", "failed", "changed", "unknown", "new"))
 
     args = c[:]
     for d in uniq:

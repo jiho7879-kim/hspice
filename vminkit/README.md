@@ -21,8 +21,7 @@ python /공용/vminkit/start.py --config my_node.json                        # �
 
 처음부터 끝까지 한번에: 메뉴 2번 **남은 단계 한번에 진행**. 덱 생성(학습·Vtsat·corner MC) → PrimeSim 제출 → 결과가 다 나올 때까지
 기다림 → 추출 → 학습 → 평가 → corner 보정 순서로, 결과 파일이 없는 단계만 실행한다. 시작 전에 할 일 목록을 보여 주고 묻는다.
-실패하거나 기다리기를 멈추면(Ctrl+C) 거기서 서고, 다시 누르면 남은 곳부터 이어 간다. 제출한 덱은 덱 폴더의
-`.vminkit_submitted` 에 적어 두어 두 번 내지 않는다 (실패한 시뮬레이션을 다시 내려면 PrimeSim 메뉴에서 --resubmit).
+실패하거나 기다리기를 멈추면(Ctrl+C) 거기서 서고, 다시 누르면 남은 곳부터 이어 간다. 시뮬레이션은 결과가 없는 덱만 다시 낸다.
 
 ## 노드 설정 (INI)
 
@@ -69,11 +68,32 @@ work/8nm/HD/LPP_v1.1/       결과. config.json = 합쳐진 최종 적용값
 python vminkit/00s_simulate.py --config ... --target decks --dry-run       # 명령만 확인
 python vminkit/00s_simulate.py --config ... --target decks                 # 학습 덱 (corners / corner_mc 도 가능)
 python vminkit/00s_simulate.py --config ... --dir /path/to/decks           # 폴더 직접
+python vminkit/00s_simulate.py --config ... --target decks --status        # 상태만 보기
+python vminkit/00s_simulate.py --config ... --target decks --wait          # 끝날 때까지 기다리며 부산물 정리
+python vminkit/00s_simulate.py --config ... --target decks --clean --dry-run   # 이미 끝난 폴더에서 지울 파일 보기
 ```
 
 덱마다 덱 폴더에서 `primesim_sub -spice -v {version} -short -i {덱.in} -o {덱 이름}` 을 실행한다.
 version 은 `deck_template.values.SPICE_LIB` 의 .lib 에서 `PrimeSim HSPICE:` 줄의 ':' 뒤 (못 찾으면 2024.09-SP1-3).
-결과(.mt0/.md0)가 이미 있는 덱은 건너뛴다 (`--redo` 로 다시). 로그 `work_dir/00s_simulate/run_<시각>.log`.
+로그 `work_dir/00s_simulate/run_<시각>.log`.
+
+**다시 실행하면** 완전한 결과가 있는 덱은 건너뛰고, LSF 에서 도는 덱은 그대로 두고, 나머지만 제출한다.
+
+| 상태 | 뜻 | 다시 실행하면 |
+| --- | --- | --- |
+| 결과 있음 | job 이 끝났고 결과 내용이 완전함 (MC: avg/std 행 또는 표본 수가 monte 값 이상) | 건너뜀 (`--redo` 면 제출) |
+| 대기/실행 | LSF 에 살아 있음 (결과 파일이 보여도) | 건너뜀 (`--redo` 도 안 냄) |
+| 실패 | kill 됐거나 끝났는데 결과가 없음·잘림 | 제출 |
+| 덱이 바뀜 | 제출한 뒤 덱 내용이 달라짐 | 제출 |
+| 상태 모름 | JOBID 를 모르거나 bjobs 가 답하지 않음 | 안 냄 (`--resubmit` 면 제출) |
+
+제출 기록은 덱 폴더의 `.vminkit_jobs.jsonl` (예전 `.vminkit_submitted` 도 읽음). 다시 제출할 때 옛 결과는 `.stale` 을 붙여
+두었다가 새 결과가 완전하면 지운다.
+
+**부산물 정리**: 결과가 완전하고 job 이 끝난 덱의 `.out` `.log` `.lis` `.pvadir` 등을 지운다. 입력(`.in` 등), `.md0`/`.mt0` 등
+측정 결과, csv 는 남긴다. 실패한 덱은 원인을 볼 수 있게 전부 남긴다. 제출하는 동안과 `--wait` 중에 자동으로 돌고, `--no-clean` 이나
+설정 `"simulate": {"cleanup": {"enabled": false}}` 로 끈다. 더 남길 파일은 `"cleanup": {"keep": ["*.lis"]}`.
+
 명령을 바꾸려면 설정 `"simulate": {"command": "primesim_sub -spice -v {version} -short -i {deck} -o {out}"}`.
 
 | 단계 | 스크립트 | 상태 |

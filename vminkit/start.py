@@ -538,16 +538,20 @@ def m_sim(c: str, cfg) -> None:
     v = ask("PrimeSim 버전 (Enter = .lib 에서 자동)", "")
     if v:
         a += ["--version", v]
-    run("00s_simulate.py", a + ["--status"])
     run("00s_simulate.py", a + ["--dry-run"])
-    if not yes("\n위 명령으로 제출할까요?", True):
+    i = choose("어떻게 할까요?", ["결과가 없는 덱만 제출 (결과 있음·실행 중은 건너뜀)", "결과가 있는 덱까지 전부 다시 제출",
+                            "결과가 없는 덱 + 상태 모르는 덱 제출 (도는 job 이 없는 것을 확인했을 때)",
+                            "제출하지 않고 끝난 job 의 부산물만 삭제"], default=0, back="취소")
+    if i < 0:
         return
-    if yes("결과가 이미 있는 덱도 다시 돌릴까요 (--redo)?", False):
-        a.append("--redo")
-    elif yes("bjobs 로 실패(EXIT, 끝났는데 결과 없음)한 덱만 다시 낼까요 (--resubmit-failed)?", False):
-        a.append("--resubmit-failed")
-    elif yes("제출했지만 결과가 아직 없는 덱을 전부 다시 낼까요 (--resubmit)?", False):
-        a.append("--resubmit")
+    if i == 3:
+        run("00s_simulate.py", a + ["--clean", "--dry-run"])
+        if yes("위 부산물을 지울까요?", True):
+            run("00s_simulate.py", a + ["--clean"])
+        return
+    a += [[], ["--redo"], ["--resubmit"]][i]
+    if yes("끝날 때까지 기다리면서 끝난 job 의 부산물(.out .log .pvadir 등)을 지울까요?", True):
+        a.append("--wait")
     run("00s_simulate.py", a)
 
 
@@ -688,60 +692,30 @@ def _status_one(c: str, cfg) -> None:
 
 
 def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:
-    """모든 덱에 결과가 생길 때까지 기다린다. → True 면 다음 단계로.
-    bjobs 로 job 상태(PEND/RUN/EXIT)를 같이 보고, 큐에 남은 job 이 없는데 결과가 없는 덱(실패)이 있으면 묻는다.
-    bjobs 를 못 쓰면 결과 파일 수만 보고, 오래 늘지 않으면 묻는다."""
+    """모든 job 이 끝날 때까지 기다리면서 끝난 덱의 부산물을 지운다. → True 면 다음 단계로.
+    일부가 kill 되어도 나머지는 끝까지 기다리고, 그 뒤에 결과가 없는 덱을 어떻게 할지 묻는다."""
     import importlib
-    import time
     sim = importlib.import_module("00s_simulate")
-    sc = cfg.get("simulate") or {}
-    pat = cfg["deck"]["pattern"]
     every = ask("결과 확인 간격 (초)", 300, int)
-    stall_min = ask("(bjobs 를 못 쓸 때) 결과가 이 시간(분) 동안 안 늘면 물어보기", 60, int)
-    print("기다리는 중... (Ctrl+C 로 멈춤. 나중에 '남은 단계 한번에 진행'을 다시 누르면 이어서 함)")
-    last, last_t, rechecked = -1, time.time(), False
+    stall_min = ask("(job 상태를 알 수 없을 때) 결과가 이 시간(분) 동안 안 늘면 물어보기", 60, int)
+    tr = sim.make_tracker(cfg, dirs)
     while True:
-        cl = sim.classify(dirs, pat, sc)
-        n = {k: len(cl[k]) for k in ("done", "active", "failed", "unknown", "new")}
-        total = sum(n.values())
-        print(f"  {time.strftime('%H:%M:%S')}  결과 {n['done']}/{total} · 대기/실행 {n['active']} · 실패 {n['failed']}"
-              + (f" · 상태 모름 {n['unknown']}" if n["unknown"] else "") + (f" · 미제출 {n['new']}" if n["new"] else "")
-              + ("" if cl["bjobs"] else "  (bjobs 없음: 결과 파일로만 판단)"))
-        if total and n["done"] >= total:
-            return True
-        if cl["bjobs"] and n["active"] == 0 and n["unknown"] == 0 and (n["failed"] or n["new"]):
-            if not rechecked:          # job 이 막 끝나 결과 파일이 늦게 보이는 경우를 한 번 더 본다
-                rechecked = True
-                time.sleep(min(every, 60))
-                continue
-            sim.print_status(cl)
-            i = choose(f"큐에 남은 job 이 없는데 결과가 없는 덱이 {n['failed'] + n['new']}개 있습니다",
-                       ["실패한 덱 다시 제출하고 계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)",
-                        "여기서 멈추기"], default=0)
-            if i == 0:
-                args = ["--config", cfg_path or cfg["_path"], "--resubmit-failed"]
-                for d in dirs:
-                    args += ["--dir", str(d)]
-                run("00s_simulate.py", args)
-                rechecked = False
-            elif i == 1:
-                return True
-            else:
-                return False
-        else:
-            rechecked = False
-        if n["done"] > last:
-            last, last_t = n["done"], time.time()
-        elif n["active"] == 0 and time.time() - last_t > stall_min * 60:
-            i = choose(f"{stall_min}분 동안 새 결과가 없습니다 (시뮬레이션 실패나 큐 대기일 수 있음)",
-                       ["계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)", "여기서 멈추기"], default=0)
-            if i == 0:
-                last_t = time.time()
-            elif i == 1:
-                return True
-            else:
-                return False
-        time.sleep(every)
+        cl = sim.wait(tr, every, stall_min)
+        sim.print_clean(tr)
+        left = sum(len(cl[k]) for k in ("failed", "changed", "unknown", "new"))
+        if not left:
+            return bool(cl["done"])
+        sim.print_status(cl)
+        i = choose(f"도는 job 이 없는데 결과가 없는 덱이 {left}개 있습니다",
+                   ["결과가 없는 덱만 다시 제출하고 계속 기다리기", "있는 결과로 다음 단계 진행 (빠진 덱은 추출에서 제외)",
+                    "여기서 멈추기"], default=0)
+        if i != 0:
+            return i == 1
+        args = ["--config", cfg_path or cfg["_path"]] + (["--resubmit"] if cl["unknown"] else [])
+        for d in dirs:
+            args += ["--dir", str(d)]
+        run("00s_simulate.py", args)
+        tr = sim.make_tracker(cfg, dirs)        # 새 제출 기록을 읽는다
 
 
 def m_all(c: str, cfg) -> None:

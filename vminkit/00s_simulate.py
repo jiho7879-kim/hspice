@@ -18,22 +18,28 @@ target (덱 폴더):
     corner_mc  00d_corner_mc 의 corner MC 덱 (corner_mc.deck_out_dir)
     --dir      직접 폴더 지정 (여러 번 가능)
 
-이미 결과(.mt0/.md0 등)가 있는 덱은 건너뛴다 (--redo 면 다시). 제출한 덱은 폴더의 .vminkit_submitted 에
-적어 두고, 결과가 아직 없어도 다시 내지 않는다 (큐에서 도는 중일 수 있으므로. 실패해서 다시 내려면 --resubmit). 로그: work_dir/00s_simulate/run_<시각>.log
+다시 실행하면 완전한 결과가 있는 덱은 건너뛰고, LSF 에서 도는 덱은 그대로 두고, 나머지(kill 된 것, 결과가 없거나
+잘린 것, 제출 뒤 덱 내용이 바뀐 것, 아직 안 낸 것)만 제출한다. 상태 판정 순서는 core/jobs.py 맨 위 설명.
+제출 기록은 덱 폴더의 .vminkit_jobs.jsonl, 로그는 work_dir/00s_simulate/run_<시각>.log
 
-완료 판단: 결과 파일(.mt0/.md0)이 있으면 끝. 제출할 때 primesim_sub 출력에서 JOBID 를 읽어(기본 "Job <123>")
-.vminkit_submitted 에 덱과 같이 적고, bjobs (기본 "bjobs -a -q pss_short") 의 STAT 로
-  PEND/RUN → 기다리는 중,  EXIT 또는 끝났는데(DONE·목록에서 사라짐) 결과 없음 → 실패 (--resubmit-failed 로 다시 제출).
-JOBID 를 못 읽었거나 bjobs 를 못 쓰면 예전처럼 결과 파일로만 판단한다. --status 로 상태만 볼 수 있다.
+    --status     제출하지 않고 상태만 보기          --wait      끝날 때까지 기다리면서 부산물 정리
+    --clean      제출하지 않고 부산물만 정리        --dry-run   제출할 명령 / 지울 파일만 보기
+    --redo       결과가 있는 덱도 전부 다시 제출 (도는 job 은 제외)
+    --resubmit   상태를 알 수 없는 덱도 다시 제출
+
+부산물 정리: 결과가 완전하고 job 이 끝난 덱의 .out .log .pvadir 같은 파일을 지운다. 입력(.in 등), 측정 결과
+(.md0/.mt0 등), conditions csv, 설정의 결과 pattern 에 맞는 파일은 남긴다. 실패한 덱은 원인을 볼 수 있게 전부 남긴다.
 
 설정 (선택):
   "simulate": {
     "queue": "pss_short",
-    "status_command": "bjobs -a -q {queue}",
+    "status_command": "bjobs -a -u {user} -q {queue} -noheader -o 'jobid stat'",   (안 되면 bjobs -a -q {queue})
     "jobid_regex": "Job <(\\d+)>",
     "command": "primesim_sub -spice -v {version} -short -i {deck} -o {out}",
     "version": null,
-    "jobs": 1                         동시에 제출할 개수 (primesim_sub 가 바로 돌아오면 1 로 충분)
+    "jobs": 8,                        동시에 실행할 primesim_sub 개수
+    "poll_sec": 60,                   --wait 의 확인 간격
+    "cleanup": {"enabled": true, "keep": ["*.lis"]}      정리 끄기 / 추가로 남길 파일
   }
 """
 from __future__ import annotations
@@ -46,21 +52,20 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import Any, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from core import jobs as J  # noqa: E402
 from core.config import ConfigError, load_config  # noqa: E402
 
 STEP_DIR = "00s_simulate"
 DEFAULT_VERSION = "2024.09-SP1-3"
 DEFAULT_COMMAND = "primesim_sub -spice -v {version} -short -i {deck} -o {out}"
 VERSION_RE = re.compile(r"PrimeSim\s+HSPICE\s*:\s*(\S+)", re.IGNORECASE)
-SUBMITTED = ".vminkit_submitted"     # 덱 폴더에 제출한 덱 이름을 적어 둔다 (큐에 있는 덱을 두 번 내지 않게)
-DEFAULT_QUEUE = "pss_short"
-DEFAULT_STATUS = "bjobs -a -q {queue}"
-DEFAULT_JOBID_RE = r"Job <(\d+)>"
-RESULT_GLOBS = ("{stem}.m[td]*", "{stem}*.mt[0-9]*", "{stem}*.md[0-9]*")
+CLEAN_EVERY = 300                    # 제출하는 동안 부산물을 정리하는 간격 (초)
+MAX_SUBMIT_FAIL = 5                  # 제출이 이만큼 잇달아 실패하면 멈춤
 
 
 def lib_candidates(cfg: Dict[str, Any]) -> List[Path]:
@@ -112,189 +117,199 @@ def target_dirs(cfg: Dict[str, Any], target: str, modes: List[str]) -> List[Path
     return out
 
 
-def has_result(deck: Path) -> bool:
-    for g in RESULT_GLOBS:
-        if any(deck.parent.glob(g.format(stem=glob_escape(deck.stem)))):
-            return True
-    return False
+def result_specs(cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """{덱 폴더: 설정의 result 항목}. 폴더마다 어떤 결과 파일이 있어야 끝인지, 어떤 파일을 남길지 정한다."""
+    out: Dict[str, Dict[str, Any]] = {}
 
+    def add(target: str, modes: List[str], spec: Dict[str, Any]) -> None:
+        for d in target_dirs(cfg, target, modes):
+            out[str(d.resolve())] = spec
 
-def submitted(d: Path) -> Dict[str, str]:
-    """덱 폴더의 제출 기록 → {덱 파일 이름: JOBID (모르면 "")}. 같은 덱을 다시 내면 마지막 JOBID."""
-    out: Dict[str, str] = {}
-    try:
-        for line in (d / SUBMITTED).read_text(encoding="utf-8").splitlines():
-            t = line.split()
-            if t:
-                out[t[0]] = t[1] if len(t) > 1 else ""
-    except OSError:
-        pass
+    for m, mm in cfg["modes"].items():
+        add("decks", [m], mm.get("result") or {})
+        if cfg.get("corner_mc") or cfg.get("corners"):
+            add("corner_mc", [m], mm.get("result") or {})
+    if cfg.get("corners"):
+        add("corners", [], dict({"pattern": "{stem}.md0"}, **(cfg["corners"].get("result") or {})))
     return out
 
 
-def mark_submitted(p: Path, jobid: str = "") -> None:
-    try:
-        with open(p.parent / SUBMITTED, "a", encoding="utf-8") as f:
-            f.write(p.name + (f" {jobid}" if jobid else "") + "\n")
-    except OSError:
-        pass
+def make_tracker(cfg: Dict[str, Any], dirs: List[Path], pattern: Optional[str] = None,
+                 clean: Optional[bool] = None) -> J.Tracker:
+    tr = J.Tracker(dirs, pattern or cfg["deck"]["pattern"], cfg.get("simulate") or {}, result_specs(cfg))
+    if clean is not None:
+        tr.clean_on = clean
+    return tr
 
 
-def parse_jobid(out: str, regex: str) -> str:
-    m = re.search(regex, out or "")
-    return m.group(1) if m else ""
+def check(tr: J.Tracker) -> Dict[str, Any]:
+    """상태 확인 + (켜져 있으면) 끝난 덱의 부산물 정리."""
+    cl = tr.classify()
+    if tr.clean_on:
+        tr.clean()
+    return cl
 
 
-ACTIVE = {"PEND", "RUN", "PSUSP", "USUSP", "SSUSP", "WAIT", "PROV"}
+def status_line(cl: Dict[str, Any]) -> str:
+    n = {k: len(cl[k]) for k in J.STATES}
+    s = f"전체 {sum(n.values())}개: 결과 있음 {n['done']} · 대기/실행 {n['active']} · 실패 {n['failed']} · 미제출 {n['new']}"
+    if n["changed"]:
+        s += f" · 덱이 바뀜 {n['changed']}"
+    if n["unknown"]:
+        s += f" · 상태 모름 {n['unknown']}"
+    return s + ("" if cl["bjobs"] else "  (bjobs 가 답하지 않음)")
 
 
-def query_jobs(sc: Dict[str, Any]) -> Optional[Dict[str, str]]:
-    """bjobs 로 {JOBID: STAT}. 명령이 없거나 출력이 이상하면 None (→ 결과 파일만으로 판단).
-    LSF 의 bjobs 는 끝난 job 도 잠시 보여 준다(-a). 거기서도 사라진 job 은 '끝남'으로 본다."""
-    cmd = (sc.get("status_command") or DEFAULT_STATUS).format(queue=sc.get("queue") or DEFAULT_QUEUE)
-    try:
-        r = subprocess.run(shlex.split(cmd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           universal_newlines=True, timeout=120)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    text = r.stdout or ""
-    jobs: Dict[str, str] = {}
-    head: Optional[List[str]] = None
-    for line in text.splitlines():
-        t = line.split()
-        if not t:
-            continue
-        if t[0].upper() == "JOBID":
-            head = [x.upper() for x in t]
-            continue
-        if t[0].isdigit():
-            i = head.index("STAT") if head and "STAT" in head else 2
-            if len(t) > i:
-                jobs[t[0]] = t[i].upper()
-    if not jobs and r.returncode != 0 and "no " not in text.lower():
-        return None              # bjobs 자체가 안 됨 ("No unfinished job found" 는 정상: 빈 목록)
-    return jobs
+def print_status(cl: Dict[str, Any]) -> None:
+    print("  " + status_line(cl))
+    for k, lab in (("failed", "실패"), ("unknown", "상태 모름")):
+        for p in cl[k][:10]:
+            print(f"    {lab}: {p}")
+        if len(cl[k]) > 10:
+            print(f"    … 외 {len(cl[k]) - 10}개")
+    if cl["old_result"]:
+        print(f"  [참고] {len(cl['old_result'])}개는 결과보다 덱이 나중에 저장됐습니다 (예전 버전으로 돌려 내용이 바뀌었는지 "
+              "알 수 없음). 덱을 바꾼 것이면 --redo 로 다시 돌리세요.")
 
 
-def classify(dirs: List[Path], pattern: str, sc: Dict[str, Any]) -> Dict[str, Any]:
-    """덱마다 상태: done(결과 있음) / active(큐에서 PEND·RUN) / failed(EXIT, 또는 job 이 끝났는데 결과 없음) /
-    unknown(JOBID 를 모르거나 bjobs 를 못 씀: 결과 파일만으로는 기다리는 중인지 실패인지 모름) / new(제출 안 함)."""
-    jobs = query_jobs(sc)
-    out: Dict[str, Any] = {k: [] for k in ("done", "active", "failed", "unknown", "new")}
-    out["bjobs"] = jobs is not None
-    for d in dirs:
-        if not d.is_dir():
-            continue
-        sub = submitted(d)
-        for p in sorted(d.glob(pattern)):
-            if has_result(p):
-                out["done"].append(p)
-            elif p.name not in sub:
-                out["new"].append(p)
-            else:
-                jid = sub[p.name]
-                if not jid or jobs is None:
-                    out["unknown"].append(p)
-                elif jobs.get(jid) in ACTIVE:
-                    out["active"].append(p)
-                else:                       # EXIT, DONE 인데 결과 없음, 또는 큐에서 사라짐
-                    out["failed"].append(p)
-    return out
-
-
-def glob_escape(s: str) -> str:
-    return re.sub(r"([\[\]*?])", r"[\1]", s)
+def print_clean(tr: J.Tracker, before: Tuple[int, int] = (0, 0)) -> None:
+    n, b = tr.freed[0] - before[0], tr.freed[1] - before[1]
+    if n:
+        print(f"  부산물 {n}개 삭제, {J.human(b)} 확보")
+    if tr.odd_dirs:
+        ex = ", ".join(sorted(tr.odd_dirs)[:3])
+        print(f"  [참고] 종류를 모르는 폴더 {len(tr.odd_dirs)}개는 지우지 않았습니다: {ex}")
 
 
 def build_cmd(template: str, version: str, deck: Path) -> List[str]:
     return [a.format(version=version, deck=deck.name, out=deck.stem) for a in shlex.split(template)]
 
 
-def run(dirs: List[Path], version: str, template: str, redo: bool, dry: bool, jobs: int, pattern: str,
-        log_path: Optional[Path], resubmit: bool = False, sc: Optional[Dict[str, Any]] = None,
-        resubmit_failed: bool = False) -> Dict[str, int]:
-    sc = sc or {}
-    todo: List[Path] = []
-    skipped = waiting = 0
-    failed_set: set = set()
-    if resubmit_failed:
-        cl = classify(dirs, pattern, sc)
-        failed_set = set(cl["failed"])
-        if not cl["bjobs"]:
-            print("  [주의] bjobs 를 쓸 수 없어 실패한 덱을 구분하지 못합니다 (--resubmit 로 결과 없는 덱 전부 다시 내기)")
-        print(f"  실패로 보이는 덱 {len(failed_set)}개 (EXIT 이거나 job 이 끝났는데 결과 없음) → 다시 제출")
-    for d in dirs:
-        if not d.is_dir():
-            print(f"  [주의] 폴더가 없습니다: {d}")
-            continue
-        decks = sorted(d.glob(pattern))
-        done = {p for p in decks if not redo and has_result(p)}
-        sub = set() if (redo or resubmit) else set(submitted(d))
-        pend = {p for p in decks if p not in done and p.name in sub and p not in failed_set}
-        skipped += len(done)
-        waiting += len(pend)
-        new = [p for p in decks if p not in done and p not in pend]
-        todo += new
-        print(f"  {d}: 덱 {len(decks)}개, 결과 있음 {len(done)}개"
-              + (f", 제출했지만 결과 아직 없음 {len(pend)}개" if pend else "") + f" → 제출 {len(new)}개")
-    if waiting:
-        print(f"  (결과를 기다리는 덱 {waiting}개는 다시 내지 않음. 실패한 것만 다시 내려면 --resubmit-failed, "
-              "결과 없는 덱 전부는 --resubmit)")
-    stats = {"submitted": 0, "failed": 0, "skipped": skipped, "waiting": waiting, "total": len(todo)}
+def run(tr: J.Tracker, version: str, template: str, redo: bool, dry: bool, jobs: int,
+        log_path: Optional[Path], resubmit: bool = False) -> Dict[str, int]:
+    for d in tr.missing:
+        print(f"  [주의] 폴더가 없습니다: {d}")
+    print("  덱 상태 확인 중 (처음 한 번은 결과 파일을 모두 읽어서 오래 걸릴 수 있음)")
+    cl = tr.classify() if dry else check(tr)
+    print_status(cl)
+    pick = ["failed", "changed", "new"] + (["unknown"] if resubmit or redo else []) + (["done"] if redo else [])
+    todo = sorted(p for k in pick for p in cl[k])
+    stats = {"submitted": 0, "failed": 0, "skipped": 0 if redo else len(cl["done"]),
+             "waiting": len(cl["active"]), "total": len(todo)}
+    if cl["active"]:
+        print(f"  LSF 에서 대기/실행 중인 {len(cl['active'])}개는 다시 내지 않습니다.")
+    if cl["unknown"] and not (resubmit or redo):
+        print(f"  상태를 알 수 없는 {len(cl['unknown'])}개는 두 번 돌지 않도록 내지 않습니다. 도는 job 이 없는 것을 확인했으면 "
+              "--resubmit 로 내세요.")
     if not todo:
         print("  제출할 덱이 없습니다.")
         return stats
-    print(f"  명령 예: (cd {todo[0].parent} && {' '.join(build_cmd(template, version, todo[0]))})")
+    print(f"  제출할 덱 {len(todo)}개. 명령 예: (cd {todo[0].parent} && {' '.join(build_cmd(template, version, todo[0]))})")
     if dry:
-        print(f"  --dry-run: {len(todo)}개 명령만 보여주고 실행하지 않음")
+        print("  --dry-run: 실행하지 않음")
         return stats
     logf = open(log_path, "a", encoding="utf-8") if log_path else None
+    stop = Event()
 
-    def one(p: Path) -> Tuple[Path, int, str]:
+    def one(p: Path) -> Tuple[Path, Optional[int], str, List[str]]:
+        if stop.is_set():
+            return p, None, "", []
         cmd = build_cmd(template, version, p)
+        moved: List[Tuple[Path, Path]] = []
         try:
+            moved = tr.set_aside(p)
+            # 기록을 못 남기면 나중에 추적할 수 없으므로, 내기 전에 쓸 수 있는지 먼저 확인한다
+            if not tr.folder_of(p).save(p.name):
+                raise OSError(f"제출 기록을 쓸 수 없음: {p.parent / J.RECORD}")
             r = subprocess.run(cmd, cwd=str(p.parent), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                universal_newlines=True)
-            return p, r.returncode, (r.stdout or "").strip()
+            rc, out = r.returncode, (r.stdout or "").strip()
         except FileNotFoundError:
-            return p, 127, f"명령을 찾을 수 없음: {cmd[0]}"
+            rc, out = 127, f"명령을 찾을 수 없음: {cmd[0]}"
+        except OSError as e:
+            rc, out = 1, str(e)
+        ids = J.parse_job_ids(out, (tr.sc or {}).get("jobid_regex")) if rc == 0 else []
+        if rc == 0:
+            tr.record_submit(p, ids)            # 작업 thread 에서 바로 적는다 (중간에 끊겨도 남도록)
+        else:
+            for a, b in moved:                  # 제출이 안 됐으면 옛 결과를 되돌린다
+                if not a.exists():
+                    b.replace(a)
+            if rc == 127:
+                stop.set()
+        return p, rc, out, ids
 
-    t0 = time.time()
+    t0 = last = time.time()
     no_jid = 0
+    row = 0
+    seen = set()
     step = max(1, len(todo) // 20)
     with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
-        for i, (p, rc, out) in enumerate(ex.map(one, todo)):
-            ok = rc == 0
-            stats["submitted" if ok else "failed"] += 1
-            if ok:
-                jid = parse_jobid(out, sc.get("jobid_regex") or DEFAULT_JOBID_RE)
-                mark_submitted(p, jid)
-                if not jid:
+        try:
+            for i, (p, rc, out, ids) in enumerate(ex.map(one, todo)):
+                seen.add(p)
+                if rc is None:
+                    continue
+                stats["submitted" if rc == 0 else "failed"] += 1
+                row = 0 if rc == 0 else row + 1
+                if logf:
+                    logf.write(f"{time.strftime('%H:%M:%S')} rc={rc} job={','.join(ids) or '-'} {p}\n"
+                               + (out + "\n" if out else ""))
+                if rc == 0 and not ids:
                     no_jid += 1
+                    if no_jid == 1:
+                        print(f"  [주의] 제출 출력에서 JOBID 를 못 찾음. 실제 출력:\n    {out[-300:] or '(없음)'}")
+                if rc != 0:
+                    print(f"  [제출 실패 rc={rc}] {p.name}: {out[-300:]}")
+                    if rc == 127:
+                        print("  → primesim_sub 가 PATH 에 없습니다. 모듈 로드(module load ...) 후 다시 실행하세요.")
+                    elif row == MAX_SUBMIT_FAIL and not stop.is_set():
+                        print(f"  → {row}개가 잇달아 실패해서 제출을 멈춥니다.")
+                        stop.set()
+                if (i + 1) % step == 0:
+                    print(f"  제출 {i + 1}/{len(todo)} ({time.time() - t0:.0f}s)", flush=True)
+                if tr.clean_on and time.time() - last > CLEAN_EVERY:     # 제출이 오래 걸리면 그동안 끝난 것부터 정리
+                    t2 = tr.reopen()
+                    t2.classify()
+                    for q in todo:
+                        if q not in seen:
+                            t2.state[q] = "active"      # 지금 막 제출되는 중일 수 있으니 건드리지 않는다
+                    t2.clean()
+                    tr.freed = [tr.freed[0] + t2.freed[0], tr.freed[1] + t2.freed[1]]
+                    last = time.time()
+        except BaseException:
+            stop.set()                          # Ctrl+C: 남은 덱은 내지 않는다
+            raise
+        finally:
             if logf:
-                logf.write(f"{time.strftime('%H:%M:%S')} rc={rc} {p}\n" + (out + "\n" if out else ""))
-            if not ok:
-                print(f"  [실패 rc={rc}] {p.name}: {out[-300:]}")
-                if rc == 127:
-                    print("  → primesim_sub 가 PATH 에 없습니다. 모듈 로드(module load ...) 후 다시 실행하세요.")
-                    break
-            if (i + 1) % step == 0:
-                print(f"  {i + 1}/{len(todo)} ({time.time() - t0:.0f}s)")
-    if logf:
-        logf.close()
+                logf.close()
     if no_jid:
-        print(f"  [참고] {no_jid}개 제출 출력에서 JOBID 를 못 찾음 (simulate.jobid_regex 확인). 그 덱은 결과 파일로만 완료를 판단")
+        print(f"  [주의] {no_jid}개는 JOBID 를 몰라서 결과 파일로만 완료를 판단합니다 (simulate.jobid_regex 확인)")
     return stats
 
 
-def print_status(cl: Dict[str, Any]) -> None:
-    print(f"  결과 있음 {len(cl['done'])} · 큐에서 대기/실행 {len(cl['active'])} · 실패 {len(cl['failed'])} · "
-          f"상태 모름 {len(cl['unknown'])} · 미제출 {len(cl['new'])}"
-          + ("" if cl["bjobs"] else "  (bjobs 를 못 써서 결과 파일로만 판단)"))
-    for p in cl["failed"][:10]:
-        print(f"    실패: {p}")
-    if len(cl["failed"]) > 10:
-        print(f"    … 외 {len(cl['failed']) - 10}개 (--resubmit-failed 로 다시 제출)")
+def wait(tr: J.Tracker, poll: float, stall_min: float = 60) -> Dict[str, Any]:
+    """도는 job 이 없어질 때까지 기다리면서 끝난 덱의 부산물을 지운다. 일부가 kill 되어도 나머지는 끝까지 기다린다."""
+    print(f"결과를 기다리면서 끝난 덱의 부산물을 정리합니다 ({poll:g}초마다 확인). Ctrl+C 로 멈춰도 job 은 계속 돕니다."
+          if tr.clean_on else f"결과를 기다립니다 ({poll:g}초마다 확인). Ctrl+C 로 멈춰도 job 은 계속 돕니다.")
+    prev, t_change, again = "", time.time(), False
+    while True:
+        cl = check(tr)
+        line = status_line(cl)
+        if line != prev:
+            print(f"  {time.strftime('%H:%M:%S')}  {line}"
+                  + (f" · 정리 {J.human(tr.freed[1])}" if tr.freed[0] else ""), flush=True)
+            prev, t_change = line, time.time()
+        if not cl["active"]:
+            if not cl["unknown"] and not cl["failed"]:
+                return cl
+            if not cl["unknown"] or time.time() - t_change > stall_min * 60:
+                if again:
+                    return cl
+                again = True                    # job 이 막 끝나 결과 파일이 늦게 보이는 경우를 한 번 더 본다
+        else:
+            again = False
+        time.sleep(min(poll, 60) if again else poll)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -306,10 +321,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--version", default=None, help="PrimeSim 버전 (기본: SPICE_LIB 의 .lib 에서 읽음)")
     ap.add_argument("--pattern", default=None, help="덱 파일 패턴 (기본 설정 deck.pattern, *.in)")
     ap.add_argument("--jobs", type=int, default=None, help="동시에 제출할 개수")
-    ap.add_argument("--redo", action="store_true", help="결과가 있어도 다시 제출")
-    ap.add_argument("--resubmit", action="store_true", help="제출했지만 결과가 아직 없는 덱도 전부 다시 제출")
-    ap.add_argument("--resubmit-failed", action="store_true",
-                    help="bjobs 로 실패(EXIT, 끝났는데 결과 없음)로 보이는 덱만 다시 제출")
+    ap.add_argument("--redo", action="store_true", help="결과가 있어도 다시 제출 (도는 job 은 제외)")
+    ap.add_argument("--resubmit", action="store_true", help="상태를 알 수 없는 덱도 다시 제출")
+    ap.add_argument("--resubmit-failed", action="store_true", help=argparse.SUPPRESS)   # 이제 기본 동작
+    ap.add_argument("--wait", action="store_true", help="끝날 때까지 기다리면서 끝난 덱의 부산물 정리")
+    ap.add_argument("--clean", action="store_true", help="제출하지 않고 끝난 덱의 부산물만 정리 (--dry-run 이면 목록만)")
+    ap.add_argument("--no-clean", action="store_true", help="부산물을 지우지 않음")
     ap.add_argument("--status", action="store_true", help="제출하지 않고 덱 상태(결과/대기·실행/실패)만 보기")
     ap.add_argument("--dry-run", action="store_true", help="명령만 보여주고 실행하지 않음")
     a = ap.parse_args(argv)
@@ -318,13 +335,6 @@ def main(argv: Optional[List[str]] = None) -> None:
     except ConfigError as e:
         raise SystemExit(f"설정 오류: {e}")
     sc = cfg.get("simulate") or {}
-    if a.version:
-        ver, src = a.version, "--version"
-    elif sc.get("version"):
-        ver, src = str(sc["version"]), "설정 simulate.version"
-    else:
-        ver, src = parse_version(cfg)
-    print(f"PrimeSim 버전 {ver}  ({src})")
     modes = list(cfg["modes"]) if a.mode == "all" else [a.mode]
     for m in modes:
         if m not in cfg["modes"]:
@@ -334,20 +344,51 @@ def main(argv: Optional[List[str]] = None) -> None:
         dirs += target_dirs(cfg, a.target, modes)
     if not dirs:
         raise SystemExit("--target 이나 --dir 로 덱 폴더를 주세요")
+    tr = make_tracker(cfg, dirs, a.pattern, False if a.no_clean else None)
     if a.status:
-        print_status(classify(dirs, a.pattern or cfg["deck"]["pattern"], sc))
+        print_status(tr.classify())
         return
+    if a.clean:
+        print_status(tr.classify())
+        n, size, ex = tr.clean(dry=a.dry_run)
+        if a.dry_run:
+            print(f"  지울 부산물 {n}개, {J.human(size)}" + (f"  예: {', '.join(ex)}" if ex else ""))
+        elif not n:
+            print("  지울 부산물이 없습니다.")
+        print_clean(tr)
+        return
+    if a.version:
+        ver, src = a.version, "--version"
+    elif sc.get("version"):
+        ver, src = str(sc["version"]), "설정 simulate.version"
+    else:
+        ver, src = parse_version(cfg)
+    print(f"PrimeSim 버전 {ver}  ({src})")
     log_dir = Path(cfg["work_dir"]) / STEP_DIR
     log_path = None
     if not a.dry_run:
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"run_{time.strftime('%Y%m%d_%H%M%S')}.log"
-    st = run(dirs, ver, sc.get("command") or DEFAULT_COMMAND, a.redo, a.dry_run,
-             a.jobs or int(sc.get("jobs", 1)), a.pattern or cfg["deck"]["pattern"], log_path, a.resubmit, sc,
-             a.resubmit_failed)
-    print(f"완료: 제출 {st['submitted']}, 실패 {st['failed']}, 건너뜀(결과 있음) {st['skipped']}"
-          + (f"  로그 {log_path}" if log_path else ""))
-    if st["failed"]:
+    st = run(tr, ver, sc.get("command") or DEFAULT_COMMAND, a.redo, a.dry_run,
+             a.jobs or int(sc.get("jobs", 8)), log_path, a.resubmit)
+    if a.dry_run:
+        return
+    print(f"제출 {st['submitted']}, 제출 실패 {st['failed']}, 건너뜀(결과 있음) {st['skipped']}, "
+          f"이미 대기/실행 중 {st['waiting']}  로그 {log_path}")
+    bad = st["failed"]
+    if a.wait:
+        try:
+            cl = wait(tr, float(sc.get("poll_sec", 60)))
+        except KeyboardInterrupt:
+            print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 같은 명령을 다시 실행하면 이어서 봅니다.")
+            sys.exit(130)
+        left = len(cl["failed"]) + len(cl["unknown"]) + len(cl["changed"])
+        if left:
+            print_status(cl)
+            print("  나머지 덱은 모두 끝났습니다. 같은 명령을 다시 실행하면 결과가 없는 덱만 다시 제출합니다.")
+        bad += left
+    print_clean(tr)
+    if bad:
         sys.exit(1)
 
 
