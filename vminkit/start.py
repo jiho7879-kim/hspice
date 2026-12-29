@@ -686,9 +686,9 @@ def _status_one(c: str, cfg) -> None:
     for m, mm in cfg["modes"].items():
         d = Path(mm.get("deck_out_dir") or wd / "00_gen_decks" / m)
         if d.is_dir():
-            n = len(list(d.glob(cfg["deck"]["pattern"])))
-            r = len(list(d.glob("*.m[td]0")))
-            print(f"  · {m} 덱 폴더 {d}: 덱 {n}개, 결과 파일 {r}개")
+            import importlib
+            sim = importlib.import_module("00s_simulate")
+            print(f"  · {m} 덱 폴더 {d}\n      {sim.status_line(sim.make_tracker(cfg, [d]).classify())}")
 
 
 def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:

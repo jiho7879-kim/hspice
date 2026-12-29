@@ -101,18 +101,35 @@ def _no_jobs(text: str) -> bool:
     return bool(re.search(r"\bNo\b.*\bjobs?\b.*\bfound\b", text, re.IGNORECASE))
 
 
-def query_jobs(sc: Dict[str, Any]) -> Optional[Dict[str, Set[str]]]:
-    """큐의 내 job 전체 상태. bjobs 를 쓸 수 없거나 LSF 가 답을 못 하면 None."""
+def query_jobs(sc: Dict[str, Any], note: Optional[List[str]] = None) -> Optional[Dict[str, Set[str]]]:
+    """큐의 내 job 전체 상태. bjobs 를 쓸 수 없거나 LSF 가 답을 못 하면 None (note 에 실제 출력을 남긴다)."""
     kw = {"queue": sc.get("queue") or DEFAULT_QUEUE, "user": sc.get("user") or getpass.getuser()}
     cmds = [sc["status_command"]] if sc.get("status_command") else [DEFAULT_STATUS, FALLBACK_STATUS]
     for c in cmds:
-        r = _call(shlex.split(c.format(**kw)))
+        cmd = c.format(**kw)
+        r = _call(shlex.split(cmd))
         if r is None:
+            if note is not None:
+                note.append(f"{cmd} → 실행할 수 없음 (PATH 에 없거나 120초 안에 답이 없음)")
             continue
         jobs = parse_bjobs(r[1])
         if jobs or _no_jobs(r[1]) or (r[0] == 0 and not r[1].strip()):
             return jobs
+        if note is not None:
+            note.append(f"{cmd} → {r[1].strip()[-200:]}")
     return None
+
+
+def live_stat(states: Set[str]) -> str:
+    """살아 있는 job 의 대표 상태 하나 (job 배열처럼 여러 개면 RUN 우선)."""
+    live = states - ENDED
+    return next((s for s in ("RUN", "PEND") if s in live), min(live) if live else "")
+
+
+def tally(jobs: Iterable[Set[str]]) -> Dict[str, int]:
+    """{STAT: job 수}. RUN, PEND 순서로 먼저."""
+    c = Counter(live_stat(s) or ("EXIT" if s & {"EXIT", "ZOMBI"} else "DONE") for s in jobs if s)
+    return dict(sorted(c.items(), key=lambda kv: (["RUN", "PEND"] + [kv[0]]).index(kv[0]) * 9 + (kv[0] in ENDED)))
 
 
 def query_ids(ids: List[str]) -> Dict[str, Optional[Set[str]]]:
@@ -344,8 +361,11 @@ class Tracker:
 
     # -- 상태 ---------------------------------------------------------------
     def classify(self) -> Dict[str, Any]:
-        jobs = query_jobs(self.sc) if any(r.get("ids") for f in self.folders for r in f.rec.values()) else {}
+        self.notes: List[str] = []
+        asked = any(r.get("ids") for f in self.folders for r in f.rec.values())
+        jobs = query_jobs(self.sc, self.notes) if asked else {}
         self._jobs = jobs
+        stat: Dict[Path, str] = {}                  # active 덱의 LSF 상태
         out: Dict[str, Any] = {k: [] for k in STATES}
         out["bjobs"] = jobs is not None
         out["old_result"] = []                      # 결과보다 덱이 나중에 저장됐는데 제출 기록이 없어 판단 불가
@@ -364,8 +384,10 @@ class Tracker:
                 st = [(jobs or {}).get(j) for j in r.get("ids") or []]
                 if any(s and s - ENDED for s in st):
                     self.state[p] = "active"
+                    stat[p] = live_stat(set().union(*(s for s in st if s)))
                 elif jobs is not None and any(s is None for s in st) and now - r.get("t", 0) < VISIBLE_SEC:
                     self.state[p] = "active"
+                    stat[p] = "제출 직후"
                 else:
                     left.append(p)
                     wait_ids[p] = [j for j, s in zip(r.get("ids") or [], st) if s is None]
@@ -399,11 +421,19 @@ class Tracker:
         self._gone |= {j for j, s in ans.items() if s is not None and not s - ENDED}
         for _, p, js in ask:
             s = [set() if j in self._gone else ans.get(j) for j in js]
-            self.state[p] = ("active" if any(x and x - ENDED for x in s)
+            live = set().union(*(x for x in s if x))
+            self.state[p] = ("active" if live - ENDED
                              else "unknown" if any(x is None for x in s) else "failed")
+            if live - ENDED:
+                stat[p] = live_stat(live)
         for f in self.folders:
             for p in f.decks:
                 out[self.state[p]].append(p)
+        out["stat"] = tally({v} for v in stat.values())
+        out["queue"] = tally((jobs or {}).values()) if asked else None
+        mine = {j for f in self.folders for p in f.decks for j in f.rec.get(p.name, {}).get("ids") or []}
+        out["others"] = sum(1 for j, s in (jobs or {}).items() if j not in mine and s - ENDED)
+        out["notes"] = self.notes
         return out
 
     @staticmethod

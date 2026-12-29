@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -147,6 +148,34 @@ def rerun_only_missing(L):
     assert set(L.states().values()) == {"done"} and L.new_subs() == []
 
 
+def run_pend_tally(L):
+    """RUN/PEND 를 LSF 상태대로 센다. 결과 파일이 이미 있어도, 다른 큐·job 배열·UNKWN 이어도."""
+    L.deck(*"ABCDEFG")
+    L.go()
+    for n, st in zip("ABCDEFG", ("RUN", "RUN", "PEND", "PEND", "SSUSP", "OTHER", "UNKWN")):
+        (L.tmp / f"job.{L.jid(n)}").write_text(st)
+    (L.d / "A.md0").write_text(table(N))        # 막 쓰는 중이라도 LSF 가 RUN 이면 RUN
+    (L.d / "C.md0").write_text(table(N))        # 옛 결과가 남은 PEND
+    (L.tmp / "job.555").write_text("RUN")       # 다른 도구에서 낸 job
+    vis, J.VISIBLE_SEC = J.VISIBLE_SEC, 0
+    try:
+        for old in (False, True):
+            if old:
+                (L.tmp / "old").write_text("")
+            cl = sim.make_tracker(L.cfg, [L.d]).classify()
+            assert cl["stat"] == {"RUN": 3, "PEND": 2, "SSUSP": 1, "UNKWN": 1}, cl["stat"]
+            assert cl["queue"]["RUN"] == 3 and cl["others"] == 1 and len(cl["active"]) == 7
+            assert "RUN 3 · PEND 2" in sim.status_line(cl)
+        (L.tmp / "down").write_text("")
+        cl = sim.make_tracker(L.cfg, [L.d]).classify()
+        assert not cl["bjobs"] and "LIM is down" in cl["notes"][0] and cl["stat"] == {}
+    finally:
+        J.VISIBLE_SEC = vis
+    assert J.parse_bjobs("JOBID USER STAT QUEUE\n12[1] kim RUN q\n12[2] kim PEND q\n13 kim PEND q\n") == {
+        "12": {"RUN", "PEND"}, "13": {"PEND"}}
+    assert J.tally([{"RUN", "PEND"}, {"PEND"}, {"DONE"}]) == {"RUN": 1, "PEND": 1, "DONE": 1}
+
+
 def deck_changed(L):
     L.deck("A", "B")
     L.go()
@@ -230,17 +259,18 @@ def waiting(L):
     """--wait: 하나가 kill 되어도 나머지를 끝까지 기다리고, 기다리는 동안 부산물을 지운다."""
     L.deck("A", "B", "C")
     plan = [lambda: L.finish("A", "EXIT", rows=None), lambda: L.finish("B"), lambda: L.finish("C")]
-    real, seen = sim.time.sleep, []
+    seen = []
 
     def tick(_):
         if plan:
             plan.pop(0)()
             seen.append(".log" in L.left("B"))
-    sim.time.sleep = tick
+    # 전역 time.sleep 을 바꾸면 subprocess 내부의 sleep 까지 tick 이 되므로 00s_simulate 의 time 만 바꾼다
+    sim.time = SimpleNamespace(time=time.time, strftime=time.strftime, sleep=tick)
     try:
         assert L.go("--wait") == 1
     finally:
-        sim.time.sleep = real
+        sim.time = time
     assert not plan and L.states() == {"A": "failed", "B": "done", "C": "done"}
     assert seen == [False, True, False]         # B 는 C 가 끝나기 전에 정리됨
     assert L.left("C") == [".in", ".md0"] and ".log" in L.left("A")
@@ -266,7 +296,7 @@ def old_folder(L):
 
 
 def main():
-    for fn in (rerun_only_missing, deck_changed, cleanup, lsf_trouble, submit_trouble, waiting, old_folder):
+    for fn in (rerun_only_missing, run_pend_tally, deck_changed, cleanup, lsf_trouble, submit_trouble, waiting, old_folder):
         lab(fn)
     assert J.parse_job_ids("Job <12[1-4]> is submitted\njob id: 34") == ["12", "34"]
     print("OK test_simulate")
