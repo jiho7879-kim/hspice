@@ -189,6 +189,18 @@ def main() -> None:
         assert abs(out.loc[0, "vmin_read_all_V"] - r0) < 0.005
         assert set(out["binding"]) <= {"read_all", "write_all", ""}
 
+        # NBL / CPL 은 하나만: 민감도·margin 에서 못 쓰는 쪽은 빠지고, 일괄 예측은 동시 입력 행을 계산하지 않는다
+        for on, off in (("nbl", "cpl"), ("cpl", "nbl")):
+            cu = dict(cond, **{on: 5.0})
+            assert off not in eng.sensitivity(cu, Z)["write_all"] and on in eng.sensitivity(cu, Z)["write_all"]
+            assert off not in eng.margin(cu, Z, 0.6)
+        assert {"nbl", "cpl"} <= set(eng.sensitivity(cond, Z)["write_all"])
+        b2, _ = studio.batch_predict(eng, pd.DataFrame({"nbl": [5.0, 5.0, 0.0], "cpl": [0.0, 5.0, 5.0]}), cond, Z)
+        assert list(b2["status"] == studio.BOTH_ASSIST) == [False, True, False] and np.isnan(b2.loc[1, "vmin_V"])
+        b3, _ = studio.batch_predict(eng, pd.DataFrame({"nbl": [5.0, 0.0]}), dict(cond, cpl=5.0), Z)
+        assert abs(b3.loc[0, "vmin_write_all_V"] - b2.loc[0, "vmin_write_all_V"]) < 1e-9   # 왼쪽 CPL 은 0 으로
+        assert abs(b3.loc[1, "vmin_write_all_V"] - b2.loc[2, "vmin_write_all_V"]) < 1e-9
+
         # NBL (write assist): write 의 z = (mu + Vop·NBL)/sigma → write Vmin 만 내려간다
         assert "nbl" in eng.axes() and eng.default_value("nbl") == 0
         c_nbl = dict(cond, nbl=10.0)
@@ -328,6 +340,36 @@ def main() -> None:
         else:
             print("  (DISPLAY 또는 PySide6 없음: 화면 시험은 건너뜀)")
     print("OK test_studio")
+
+
+def one_assist_ok(win) -> None:
+    """NBL / CPL 은 하나만: 한쪽을 쓰면 다른 쪽 입력과 축 선택이 꺼지고, 0 으로 되돌리면 다시 켜진다."""
+    win.reset_values()
+    nbl, cpl = win.rows["nbl"], win.rows["cpl"]
+    can = lambda cb, a: cb.model().item(cb.findData(a)).isEnabled()
+    assert nbl.isEnabled() and cpl.isEnabled()
+    win.sw_axis.setCurrentText("nbl")
+    cpl.set_value(5)
+    assert not nbl.isEnabled() and cpl.isEnabled()
+    for cb in (win.sw_axis, win.mp_x, win.mp_y, win.as_x):
+        assert not can(cb, "nbl") and can(cb, "cpl")
+    assert win.sw_axis.currentText() == "cpl" and win.as_x.currentText() == "cpl"   # 고른 축이 꺼지면 쓰는 쪽으로
+    cpl.reset()
+    assert nbl.isEnabled() and can(win.as_x, "nbl")
+    nbl.set_value(5)
+    assert not cpl.isEnabled() and not can(win.mp_x, "cpl") and win.as_x.currentText() == "nbl"
+    win.reset_values()
+    assert nbl.isEnabled() and cpl.isEnabled()
+    x, y = win.mp_x.currentText(), win.mp_y.currentText()
+    win.mp_x.setCurrentText("nbl")
+    win.mp_y.setCurrentText("cpl")
+    win.run_map()
+    assert not win.busy and "함께 쓸 수 없습니다" in win.status.text()
+    win.mp_x.setCurrentText(x)
+    win.mp_y.setCurrentText(y)
+    win.sw_axis.setCurrentIndex(0)
+    win.apply_conditions()
+    print("  NBL / CPL 하나만 사용 OK")
 
 
 def assist_ok(win, wait) -> None:
@@ -499,6 +541,7 @@ def gui_smoke(found) -> None:
     win.reset_values()
     assert win.values["cn"] == 0 and win.values["sk"] == 0 and pg.value == 0
     panel_ok(win)
+    one_assist_ok(win)
     win.set_basis("worst")
     assert win.pending                        # 기준만 바꾸면 계산하지 않는다
     win.apply_conditions()

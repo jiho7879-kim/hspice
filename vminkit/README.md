@@ -271,6 +271,8 @@ python vminkit/04_studio.py --config 8nm/HD/LPP_v1.1                    # 현재
   - CPL (write assist, %) = 모델 입력축 `cpl` (VDDA = Vop x (1 − CPL)). write 모델에만 학습된 대로 반영.
     read 모델은 학습 데이터가 cpl = 0 하나뿐이라 (학습값 하나로 고정된 축) 항상 0 으로 넣고 영향 없음으로 본다.
     두 축 모두 sweep / Contour 축으로 고를 수 있다.
+  - NBL 과 CPL 은 하나만 쓴다. 한쪽이 0 이 아니면 다른 쪽은 왼쪽 패널, 축 선택, 민감도에서 빠지고 0 으로 되돌리면 다시 쓸 수 있다.
+    일괄 예측 CSV 의 한 행에 둘 다 있으면 그 행은 계산하지 않고 `status` 에 오류로 적는다.
 - Global corner: `work_dir/00c_corners/corners.json` (00c 단계가 25°C 에서 뽑은 TT 대비 FFG/SSG/FSG/SFG 의
   Vtsat 차이, cn·sk·pu 축, read·write 공통) 을 모델을 열 때 자동으로 찾는다 (없으면 [열기…]).
   Global 개선 % 만큼 corner 가 TT 쪽으로 줄어든다 (offset × (1 − 개선%)).

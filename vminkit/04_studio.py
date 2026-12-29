@@ -111,6 +111,7 @@ QPushButton#segbtn:disabled {{ color: {c['subtle']}; }}
 QLineEdit, QComboBox, QSpinBox {{ background: {c['surface']}; border: 1px solid {c['border_strong']};
                                   border-radius: 6px; padding: 3px 8px; min-height: 22px;
                                   selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
+QLineEdit:disabled {{ background: {c['bg']}; color: {c['subtle']}; border-color: {c['border']}; }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{ border-color: {c['accent']}; }}
 QComboBox QAbstractItemView {{ background: {c['surface']}; border: 1px solid {c['border']};
                                selection-background-color: {c['accent_soft']}; selection-color: {c['text']}; }}
@@ -463,6 +464,13 @@ if _QT:
             else:
                 super().setCurrentText(text)
 
+        def block(self, axis: str, instead: str) -> None:
+            """axis 항목을 고를 수 없게 한다 ('' = 모두 가능). 지금 고른 축이면 instead 로 바꾼다."""
+            for i in range(self.count()):
+                self.model().item(i).setEnabled(self.itemData(i) != axis)
+            if axis and self.currentText() == axis and self.findData(instead) >= 0:
+                self.setCurrentText(instead)
+
     class Track(QW.QWidget):
         """슬라이더: 기준값 눈금에서 현재 값까지만 채운다. 더블클릭 = 기준값. 휠은 무시 (패널 스크롤 중 값이 바뀌지 않게)."""
         moved = QtCore.Signal(float)
@@ -508,7 +516,7 @@ if _QT:
             p = QtGui.QPainter(self)
             p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
             y, h = self.height() / 2.0, self.thick
-            col = QtGui.QColor(C["accent"])
+            col = QtGui.QColor(C["accent"] if self.isEnabled() else C["border_strong"])
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QtGui.QColor(C["border"]))
             x0, x1 = self._x(self.lo), self._x(self.hi)
@@ -1587,7 +1595,22 @@ if _QT:
 
         def _on_axis(self, a: str, v: float) -> None:
             self.values[a] = v
+            self._sync_assist()
             self._mark_pending()
+
+        def _sync_assist(self) -> None:
+            """NBL / CPL 은 하나만: 한쪽을 쓰는 동안 (≠ 0) 다른 쪽 입력과 축 선택을 끈다. 0 으로 되돌리면 둘 다 가능."""
+            from core.studio_engine import WRITE_ASSIST, blocked_assist
+            off = blocked_assist(self.values)
+            used = next((a for a in WRITE_ASSIST if a != off), "") if off else ""
+            for a in WRITE_ASSIST:
+                if a in self.rows:
+                    self.rows[a].setEnabled(a != off)
+            for name in ("sw_axis", "mp_x", "mp_y", "as_x"):
+                try:
+                    getattr(self, name).block(off, used)
+                except (AttributeError, RuntimeError):   # 탭을 아직 안 만들었거나 다시 만드는 중
+                    pass
 
         def _pair_sk(self, com: str) -> str:
             from core.studio_engine import PGPD_PAIRS
@@ -1619,6 +1642,7 @@ if _QT:
                 pg.set_value(g, emit=False)
                 pd.set_value(d, emit=False)
                 self._pair_note(com)
+            self._sync_assist()
 
         def _mark_pending(self, *_a) -> None:
             """왼쪽 값이 바뀜: 계산은 하지 않고 [계산] 버튼만 강조한다 (값 표시는 바로 바뀜)."""
@@ -1720,6 +1744,7 @@ if _QT:
                 lay.setSpacing(12)
                 build(lay)
                 self.tabs.addTab(t, title)
+            self._sync_assist()
 
         def _bar(self, title: str):
             """카드 머리줄: 제목 왼쪽, 버튼 넣을 오른쪽 레이아웃."""
@@ -2185,6 +2210,9 @@ if _QT:
             xa, ya = self.mp_x.currentText(), self.mp_y.currentText()
             if xa == ya:
                 self.set_status("X 와 Y 를 다른 축으로 고르세요", "bad")
+                return
+            if {xa, ya} == {"nbl", "cpl"}:
+                self.set_status("NBL 과 CPL 은 함께 쓸 수 없습니다. 한 축을 바꾸세요", "bad")
                 return
             n = int(self.mp_n.currentText())
             try:
@@ -2905,7 +2933,7 @@ if _QT:
                     num = isinstance(v, (int, float, np.number)) and not isinstance(v, (bool, np.bool_))
                     al = Qt.AlignmentFlag.AlignRight if num else Qt.AlignmentFlag.AlignLeft
                     it.setTextAlignment(int(al | Qt.AlignmentFlag.AlignVCenter))
-                    if cols[j] == "status" and str(v).endswith("fail"):
+                    if cols[j] == "status" and (str(v).endswith("fail") or v == BOTH_ASSIST):
                         it.setForeground(QtGui.QColor(C["bad"]))
                     t.setItem(i, j, it)
             t.resizeColumnsToContents()
@@ -2915,6 +2943,9 @@ if _QT:
                 msg += f"  ·  없는 축을 왼쪽 값으로 채움: {', '.join(missing)}"
             if n_fail:
                 msg += f"  ·  <span style='color:{C['bad']}'>fail {n_fail}행</span>"
+            n_both = int((df["status"] == BOTH_ASSIST).sum()) if "status" in df else 0
+            if n_both:
+                msg += f"  ·  <span style='color:{C['bad']}'>NBL, CPL 동시 입력 {n_both}행 (계산 안 함)</span>"
             self.bt_info.setText(msg)
 
         def save_batch(self) -> None:
@@ -3598,6 +3629,9 @@ if _QT:
             for k, v in ax.items():
                 if k in self.values:
                     self.values[k] = float(v)
+            both = bool(self.values.get("nbl") and self.values.get("cpl"))
+            if both:                           # 예전에 둘 다 넣고 저장한 조건
+                self.values["cpl"] = 0.0
             self._sync_rows()
             yt = d.get("yield_target")
             if isinstance(yt, dict):
@@ -3607,7 +3641,8 @@ if _QT:
                 if d.get("z_target") is not None:
                     self.e_z.setText(_fmt(float(d["z_target"]), 3))
             self.refresh(all_tabs=True)
-            self.set_status(f"불러옴: {p}" + (f" (모델에 없는 축 무시: {', '.join(skipped)})" if skipped else ""), "ok")
+            self.set_status(f"불러옴: {p}" + (f" (모델에 없는 축 무시: {', '.join(skipped)})" if skipped else "")
+                            + ("  ·  NBL 과 CPL 이 모두 있어 CPL 을 0 으로 바꿨습니다" if both else ""), "warn" if both else "ok")
 
         def copy_condition(self) -> None:
             QW.QApplication.clipboard().setText(", ".join(f"{a}={_fmt(v, 4)}" for a, v in self.cond().items()))
@@ -3642,6 +3677,9 @@ def _cell(v) -> str:
     return str(v)
 
 
+BOTH_ASSIST = "오류: NBL, CPL 동시 입력"
+
+
 def batch_predict(engine, df, cond: Dict[str, float], z_t: float, progress=None):
     """조건 DataFrame → (결과 DataFrame, 채운 축 목록). Vmin = 모드 중 최댓값."""
     import numpy as np
@@ -3650,6 +3688,15 @@ def batch_predict(engine, df, cond: Dict[str, float], z_t: float, progress=None)
     missing = [a for a in axes if a not in df.columns]
     X = np.column_stack([df[a].astype(float).to_numpy() if a in df.columns else np.full(len(df), cond[a])
                          for a in axes]) if len(df) else np.zeros((0, len(axes)))
+    # NBL / CPL 은 하나만: 왼쪽 값으로 채운 쪽은 CSV 가 다른 쪽을 쓰는 행에서 0, CSV 에 둘 다 있으면 그 행은 오류
+    both = np.zeros(len(df), bool)
+    if "nbl" in axes and "cpl" in axes and len(df):
+        i, j = axes.index("nbl"), axes.index("cpl")
+        both = (np.abs(X[:, i]) > 1e-12) & (np.abs(X[:, j]) > 1e-12)
+        for k, a in ((i, "nbl"), (j, "cpl")):
+            if a in missing:
+                X[both, k] = 0.0
+                both[:] = False
     out = df.copy()
     res = {}
     names = list(engine.slots)
@@ -3673,6 +3720,10 @@ def batch_predict(engine, df, cond: Dict[str, float], z_t: float, progress=None)
             bad = sorted({a for n in names for a in engine.out_of_range(engine.slots[n], c)})
             ext.append(" ".join(bad))
         out["extrapolated_axes"] = ext
+        if both.any():
+            out.loc[both, [c for c in out.columns if c == "vmin_V" or c in {f"vmin_{n}_V" for n in names}]] = np.nan
+            out.loc[both, "binding"] = ""
+            out.loc[both, ["status"] + [f"status_{n}" for n in names]] = BOTH_ASSIST
     out.attrs["z_target"] = z_t
     return out, missing
 
