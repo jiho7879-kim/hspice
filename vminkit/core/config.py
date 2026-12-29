@@ -21,12 +21,24 @@ def _require(d: Dict[str, Any], key: str, where: str) -> Any:
 
 
 def load_config(path: str | Path) -> Dict[str, Any]:
+    """설정 JSON 경로, 또는 INI 대상 "8nm/HD/LPP_v1.1" (core/nodeconf.py: INI 를 합쳐 config.json 을 만들고 읽는다)."""
+    if not Path(path).is_file():
+        from . import nodeconf
+        t = nodeconf.parse_spec(str(path))
+        if t is None:
+            raise ConfigError(f"설정 파일이 없습니다: {path} (INI 는 '8nm/HD/LPP_v1.1' 처럼 node/cell/PDK 로 적습니다)")
+        try:
+            path = nodeconf.prepare(t)
+        except nodeconf.NodeConfError as e:
+            raise ConfigError(str(e))
     path = Path(path)
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
 
     _require(cfg, "node", "")
     cfg.setdefault("work_dir", f"work/{cfg['node']}")
+    if cfg.get("generated"):      # 폴더째 옮겨도 되게: 작업 폴더는 항상 config.json 이 있는 곳
+        cfg["work_dir"] = str(path.resolve().parent)
     cfg.setdefault("yield_target", {"array_mb": 128, "yield": 0.99})
     deck = cfg.setdefault("deck", {})
     deck.setdefault("pattern", "*.in")
