@@ -2166,6 +2166,9 @@ if _QT:
                 row2.addWidget(hi_e)
                 row2.addSpacing(12)
                 self.mp_rng[key] = (cb, lo_e, hi_e)
+            row2.addWidget(_lab("표시"))
+            row2.addWidget(self._map_kind_toggle())
+            row2.addSpacing(12)
             self.mp_abs = QW.QCheckBox("Vt 절대값으로 표시")
             self.mp_abs.setToolTip("corners.json 의 TT Vtsat 을 더해 NFET / PFET Vt 축을 절대값(mV)으로 그립니다")
             self.mp_abs.setChecked(True)
@@ -2195,6 +2198,32 @@ if _QT:
             lay.addWidget(card, 1)
 
         MAP_WIDE = {"cn": (-100.0, 100.0), "pu": (-100.0, 100.0)}   # Vt shift 축은 외삽이어도 ±100 mV 까지
+
+        MAP_FAIL = "#EE9A94"              # Pass/Fail map 의 fail (pass 는 흰색)
+
+        def _map_kind_toggle(self) -> "QW.QFrame":
+            """[Vmin | Pass/Fail]: 같은 계산 결과를 Vmin 색 / 목표 Vmin 합격 여부로 그린다 (다시 계산하지 않음)."""
+            box = QW.QFrame()
+            box.setObjectName("seg")
+            bl = QW.QHBoxLayout(box)
+            bl.setContentsMargins(2, 2, 2, 2)
+            bl.setSpacing(0)
+            grp = QW.QButtonGroup(box)
+            grp.setExclusive(True)
+            self.mp_kind = {}
+            for key, text in (("vmin", "Vmin"), ("pf", "Pass/Fail")):
+                b = QW.QPushButton(text)
+                b.setObjectName("segbtn")
+                b.setCheckable(True)
+                b.setChecked(key == "vmin")
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(text) + 30)
+                b.clicked.connect(lambda *_: self._redraw_map())
+                grp.addButton(b)
+                bl.addWidget(b)
+                self.mp_kind[key] = b
+            box.setSizePolicy(QW.QSizePolicy.Policy.Fixed, QW.QSizePolicy.Policy.Fixed)
+            return box
 
         VT_AXES = ("cn", "sk", "pu")      # Vtsat 축 = Global corner 가 움직이는 축
 
@@ -2317,6 +2346,7 @@ if _QT:
         def _redraw_map(self) -> None:
             import numpy as np
             from matplotlib.lines import Line2D
+            from matplotlib.patches import Patch
             from core.studio_engine import axis_label, axis_title, extended_vmin
             if "map" not in self.last:
                 return
@@ -2326,6 +2356,10 @@ if _QT:
                 tgt: Optional[float] = float(self.mp_target.text())
             except ValueError:
                 tgt = None
+            pf = self.mp_kind["pf"].isChecked()
+            if pf and tgt is None:
+                self.set_status("목표 Vmin 을 숫자로 입력하세요", "bad")
+                return
             key = self.mp_view_keys[max(0, self.mp_view.currentIndex())]
             shape = (len(ys), len(xs))
             # 그림은 Vop 범위 밖도 z 를 직선 연장해 추정한 값으로 끊김 없이 (fail / ≤ 하한 도 색으로)
@@ -2341,6 +2375,8 @@ if _QT:
                 title = f"{self.engine.slots[key].title} Vmin"
             V = V.reshape(shape)
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
+            if pf:
+                title += f" ≤ {tgt:.3f} V"
             vt = self._vt_plane(xa, ya)
             if not vt:
                 title += "   [TT]" if basis == "TT" else "   [worst corner: read FSG / write SFG]"
@@ -2364,16 +2400,30 @@ if _QT:
             (txl_, txh_), (tyl_, tyh_) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             XXg, YYg = np.meshgrid(xs, ys)
             exm = (XXg < txl_ - 1e-9) | (XXg > txh_ + 1e-9) | (YYg < tyl_ - 1e-9) | (YYg > tyh_ + 1e-9)
-            fx, fy, D = _display_field(xs, ys, V, vb, extrap=exm)
+
+            def field(v):
+                v = np.asarray(v, float).reshape(shape)
+                if not pf:
+                    return _display_field(xs, ys, v, vb, extrap=exm)
+                # Pass/Fail: 추정 못 한 점은 fail, 목표가 Vop 범위 밖이어도 누른 값과 비교되지 않게 범위를 넓힌다
+                b = (min(vb[0], tgt), max(vb[1], tgt))
+                return _display_field(xs, ys, np.where(np.isnan(v), b[1] + 1.0, v), b, extrap=exm)
+            fx, fy, D = field(V)
             XX, YY = np.meshgrid(fx + ox, fy + oy)
-            import matplotlib.pyplot as _plt
-            cmap = _plt.get_cmap("RdYlGn_r").copy()
-            cmap.set_over("#7A0019")
-            cmap.set_under("#004D25")
-            cf = ax.contourf(XX, YY, D, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
-            cb = fig.colorbar(cf, cax=cax, extend="both")
-            cb.set_label(f"Vmin (V)   (> {vb[1]:g} = fail)")
             handles = []
+            if pf:
+                ax.contourf(XX, YY, D, levels=[-np.inf, tgt, np.inf], colors=["white", self.MAP_FAIL])
+                cax.axis("off")
+                handles += [Patch(fc="white", ec=C["muted"], label=f"pass  (Vmin ≤ {tgt:.3f} V)"),
+                            Patch(fc=self.MAP_FAIL, ec=C["muted"], label="fail")]
+            else:
+                import matplotlib.pyplot as _plt
+                cmap = _plt.get_cmap("RdYlGn_r").copy()
+                cmap.set_over("#7A0019")
+                cmap.set_under("#004D25")
+                cf = ax.contourf(XX, YY, D, levels=np.linspace(vb[0], vb[1], 17), cmap=cmap, extend="both")
+                cb = fig.colorbar(cf, cax=cax, extend="both")
+                cb.set_label(f"Vmin (V)   (> {vb[1]:g} = fail)")
             if tgt is not None:
                 if np.isfinite(D).any() and np.nanmin(D) <= tgt <= np.nanmax(D):
                     cs = ax.contour(XX, YY, D, levels=[tgt], colors=C["text"], linewidths=2.2)
@@ -2381,7 +2431,7 @@ if _QT:
                 handles.append(Line2D([], [], color=C["text"], lw=2.2, label=f"target {tgt:.3f} V"))
                 if key == "__chip__":
                     for n, r in res.items():
-                        Di = _display_field(xs, ys, ext[n].reshape(shape), vb, extrap=exm)[2]
+                        Di = field(ext[n])[2]
                         if np.nanmin(Di) <= tgt <= np.nanmax(Di):
                             ax.contour(XX, YY, Di, levels=[tgt], colors=self.colors[n], linewidths=1.4,
                                        linestyles="--")
@@ -2398,7 +2448,7 @@ if _QT:
                     else:
                         V0 = E0.get(key)
                     if V0 is not None:
-                        D0 = _display_field(xs, ys, V0.reshape(shape), vb, extrap=exm)[2]
+                        D0 = field(V0)[2]
                         if np.nanmin(D0) <= tgt <= np.nanmax(D0):
                             ax.contour(XX, YY, D0, levels=[tgt], colors=C["text"], linewidths=1.3, linestyles=":")
                         handles.append(Line2D([], [], color=C["text"], lw=1.3, ls=":", label="target (보정 전)"))
@@ -3556,13 +3606,23 @@ if _QT:
                 g[self._vcol(n)] = [self._vval(x) for x in v]
             if len(res) > 1:
                 g["Vmin (Read / Write max) (V)"] = [self._vval(x) for x in self._chip_ext(cols)]
+            try:
+                tgt = float(self.mp_target.text())
+            except ValueError:
+                tgt = float("nan")
+            ext = {n: extended_vmin(r, vb) for n, r in res.items()}        # 화면 Pass/Fail 과 같은 값으로 판정
+            for n, v in ext.items():
+                g[f"{self.engine.slots[n].title} pass"] = v <= tgt
+            if len(res) > 1:
+                g["pass"] = self._chip_ext(ext) <= tgt
             for n, r in (self.last.get("map_raw") or {}).items():         # 보정 전 (메인 모델 그대로)
                 g[f"{self.engine.slots[n].title} Vmin 보정 전 (V)"] = [self._vval(x) for x in self._filled(r)]
             (txl, txh), (tyl, tyh) = self.engine.axis_range(xa), self.engine.axis_range(ya)
             g["비고"] = self._flags(cols, (XX.ravel() < txl - 1e-9) | (XX.ravel() > txh + 1e-9) |
                                   (YY.ravel() < tyl - 1e-9) | (YY.ravel() > tyh + 1e-9))
             basis, cr, sets, imp = self.last.get("map_corner", ("TT", None, {}, 0.0))
-            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={"목표 z": round(z_t, 4), "기준": basis}))]
+            tables = [("조건", self._cond_table(cond, skip=(xa, ya), extra={"목표 z": round(z_t, 4), "기준": basis,
+                                                                                 "목표 Vmin (V)": tgt}))]
             n_c = 0
             if cr is not None:
                 # 모드마다 자기 corner 파일의 점 (화면 box 와 같은 점·같은 값)
