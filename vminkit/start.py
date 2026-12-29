@@ -9,7 +9,7 @@ cell 을 여러 개 고르면 같은 단계를 cell 마다 차례로 실행한�
 
 화면에 번호가 나오면 숫자를 입력하고, 값을 물으면 Enter 로 [기본값]을 쓴다.
 각 단계는 실제로 실행되는 명령(python vminkit/...)을 먼저 보여 준다. 같은 명령을 터미널에서 직접 쳐도 된다.
-단계끼리 자동으로 이어 실행하지 않는다 (결과를 보고 다음을 고른다).
+메인 메뉴: 번호 = 그 단계만, Enter = 안 끝난 단계부터 끝까지 한번에. ✓ 끝남  ○ 할 일  △ 다시 필요  ✗ 실패
 """
 from __future__ import annotations
 
@@ -75,8 +75,24 @@ def yes(prompt: str, default: bool = False) -> bool:
     return default if not s else s in ("y", "yes", "ㅛ", "예", "네")
 
 
-def pause() -> None:
-    _input("\n(Enter 를 누르면 메뉴로)")
+BACK, ENTER = -1, -2
+
+
+def menu(title: str, options: Sequence[str], enter: str = "", back: str = "뒤로") -> int:
+    """단계 메뉴. Enter 에 할 일(enter)이 있으면 → ENTER, 없으면 번호를 다시 묻는다."""
+    while True:
+        print(f"\n{title}")
+        for i, o in enumerate(options, 1):
+            print(f"  {i}. {o}")
+        print(f"  0. {back}")
+        s = _input(f"번호 [Enter = {enter}]: " if enter else "번호: ").strip()
+        if not s and enter:
+            return ENTER
+        if s == "0":
+            return BACK
+        if s.isdigit() and 1 <= int(s) <= len(options):
+            return int(s) - 1
+        print("  → 목록의 번호를 입력하세요")
 
 
 def run_one(script: str, args: List[str]) -> int:
@@ -339,10 +355,10 @@ def new_cell(current: Optional[str]) -> Optional[str]:
     return pick_target(current, node) if nc.list_files(node, "pdk") else current
 
 
-def convert_json(current: Optional[str]) -> Optional[str]:
+def convert_json(current: Optional[str], p: Optional[str] = None) -> Optional[str]:
     from core import nodeconf as nc
     from core.config import ConfigError
-    p = pick_json(current)
+    p = p or pick_json(current)
     if not p:
         return current
     node = _name("node 이름 (예: 8nm)")
@@ -410,23 +426,16 @@ def pick_config(current: Optional[str]) -> Optional[str]:
     recent = [r for r in _state().get("recent", []) if nc.parse_spec(r) and not Path(r).is_file()
               and nc.parse_spec(r).node in nc.list_nodes()][:3]
     opts = [f"최근: {r}" for r in recent] + [
-        "node / PDK / cell 고르기", "PDK 업데이트 (기존 PDK 복사 → 버전과 SPICE_LIB 만 변경)",
-        "새 node / cell 만들기", "예전 JSON 설정 그대로 쓰기", "JSON 설정을 INI 로 바꾸기"]
-    i = choose(f"무엇을 실행할까요  (작업 폴더: {Path.cwd()})", opts,
+        "node / PDK / cell 고르기", "PDK 업데이트 (기존 PDK INI 복사 → 버전과 SPICE_LIB 만 변경)",
+        "새 node / cell INI 만들기", "JSON 설정을 INI 로 바꾸기"]
+    i = choose("대상", opts,
                default=0 if recent or nc.list_nodes() else len(recent) + 2, back="취소")
     if i < 0:
         return current
     if i < len(recent):
         TARGETS[:] = [recent[i]]
         return _remember(recent[i])
-    k = i - len(recent)
-    if k == 3:
-        p = pick_json(current)
-        if p:
-            TARGETS[:] = [p]
-            return _remember(p)
-        return current
-    return [pick_target, new_pdk, new_cell, None, convert_json][k](current)  # type: ignore[misc]
+    return [pick_target, new_pdk, new_cell, convert_json][i - len(recent)](current)
 
 
 def load_cfg(path: str) -> Optional[Dict[str, Any]]:
@@ -496,215 +505,341 @@ def pick_temp(default_label: str = "25 °C (기본)") -> Optional[List[str]]:
 
 
 # ---------------------------------------------------------------------------
-# 메뉴 항목
+# 옵션 (매번 묻지 않고 기본값을 쓴다. 바꾸면 ~/.vminkit_start.json 에 남는다)
 # ---------------------------------------------------------------------------
-def m_gen(c: str, cfg) -> None:
-    mode = pick_mode(cfg)
-    if mode is None:
-        return
-    i = choose("덱 생성 (00_gen_decks)", ["미리보기 (첫 덱의 바뀌는 줄만, 파일 안 씀)",
-                                         "스모크 (Vop 당 N개만)", "전체 생성 (Vop 당 doe.n_cond 개)"], default=0)
-    if i < 0:
-        return
-    a = ["--config", c, "--mode", mode]
-    if i == 0:
-        a.append("--preview")
-    elif i == 1:
-        a += ["--limit", str(ask("Vop 당 개수", 3, int))]
-    if i > 0 and yes("기존 덱이 있으면 덮어쓸까요 (--force)?", False):
-        a.append("--force")
-    run("00_gen_decks.py", a)
+OPT_ITEMS = {"workers": ("병렬 프로세스", int, 8), "save_samples": ("원시 표본 저장", bool, False),
+             "threads": ("CPU 스레드", int, 4), "fit_rows": ("하이퍼파라미터 학습 행", int, 3000),
+             "version": ("PrimeSim 버전", str, ""), "scale": ("GUI 화면 배율", str, "")}
 
 
-def m_sim(c: str, cfg) -> None:
-    i = choose("PrimeSim 시뮬레이션 (primesim_sub 배치 제출)",
-               ["학습 덱 (00_gen_decks 폴더)", "Corner Vtsat 덱 (00c_corners)", "Corner MC 덱 (00d_corner_mc)",
-                "폴더 직접 입력"], default=0)
-    if i < 0:
-        return
-    a = ["--config", c]
-    if i in (0, 2):
-        mode = pick_mode(cfg)
-        if mode is None:
-            return
-        a += ["--target", "decks" if i == 0 else "corner_mc", "--mode", mode]
-    elif i == 1:
-        a += ["--target", "corners"]
-    else:
-        d = ask("덱 폴더 경로")
-        if not d:
-            return
-        a += ["--dir", d]
-    v = ask("PrimeSim 버전 (Enter = .lib 에서 자동)", "")
-    if v:
-        a += ["--version", v]
-    run("00s_simulate.py", a + ["--dry-run"])
-    i = choose("어떻게 할까요? (제출한 뒤 모든 job 이 끝날 때까지 RUN/PEND 를 집계하면서 끝난 덱의 부산물을 계속 지웁니다)",
-               ["결과가 없는 덱만 제출 (결과 있음은 건너뛰고, 실행 중인 job 은 이어서 관리)", "결과가 있는 덱까지 전부 다시 제출",
-                "결과가 없는 덱 + 상태 모르는 덱 제출 (도는 job 이 없는 것을 확인했을 때)",
-                "제출하지 않고 끝난 job 의 부산물만 삭제"], default=0, back="취소")
-    if i < 0:
-        return
-    if i == 3:
-        run("00s_simulate.py", a + ["--clean", "--dry-run"])
-        if yes("위 부산물을 지울까요?", True):
-            run("00s_simulate.py", a + ["--clean"])
-        return
-    a += [[], ["--redo"], ["--resubmit"]][i]
-    if len(TARGETS) < 2 or TARGETS[0] != c or "--dir" in a:
-        run_one("00s_simulate.py", a)
-        return
-    # 여러 cell: 전부 제출한 뒤 한꺼번에 기다린다 (앞 cell 이 끝날 때까지 다음 cell 제출이 밀리지 않게)
-    sim = _sim()
-    items = []
-    for t, g in load_all(c):
-        print(f"\n##### {t}")
-        b = [t if x == c else x for x in a]
-        if run_one("00s_simulate.py", b + ["--no-wait"] + _clean_also(items)) == 130:
-            return
-        k = b.index("--target") + 1
-        modes = list(g["modes"]) if "--mode" not in b or b[b.index("--mode") + 1] == "all" else [b[b.index("--mode") + 1]]
-        items.append((t, g, sim.target_dirs(g, b[k], modes)))
+def opts() -> Dict[str, Any]:
+    saved = _state().get("opts") or {}
+    return {k: saved.get(k, d) for k, (_, _, d) in OPT_ITEMS.items()}
+
+
+def _opt_text(k: str, v: Any) -> str:
+    lab, typ, _ = OPT_ITEMS[k]
+    return f"{lab} {('함' if v else '안 함') if typ is bool else v or '자동'}"
+
+
+def set_opts(keys: Sequence[str]) -> None:
+    now = opts()
+    for k in keys:
+        lab, typ, _ = OPT_ITEMS[k]
+        if typ is bool:
+            now[k] = yes(f"{lab}?", now[k])
+        elif typ is int:
+            v = ask(lab, now[k], int)
+            now[k] = v if v > 0 else now[k]
+        else:
+            v = ask(f"{lab} (자동은 -)", now[k] or "자동")
+            now[k] = "" if v in ("-", "자동") else v
+    st = _state()
+    st["opts"] = now
+    _save_state(st)
+
+
+# ---------------------------------------------------------------------------
+# 단계 상태
+# ---------------------------------------------------------------------------
+Item = List[tuple]              # 같은 항목을 대상(cell)마다 모은 것: [(대상, cfg, Step)]
+
+
+def plans(pairs: List[tuple]) -> List[tuple]:
+    """[(대상, cfg, Step)] 를 대상마다 진행 순서대로."""
+    from core.pipeline import build_plan
+    o = opts()
+    return [(t, g, s) for t, g in pairs for s in build_plan(g, t, o)]
+
+
+def items_of(plan: List[tuple], stage: str) -> List[Item]:
+    out: Dict[str, Item] = {}
+    for x in plan:
+        if x[2].stage == stage:
+            out.setdefault(x[2].label, []).append(x)
+    return list(out.values())
+
+
+def _short(t: str) -> str:
+    """여러 대상 중 어느 것인지: cell 이름만으로 구별되면 cell 이름."""
+    cells = [x.split("/")[1] if x.count("/") == 2 and not Path(x).is_file() else x for x in TARGETS]
+    return cells[TARGETS.index(t)] if t in TARGETS and len(set(cells)) == len(cells) else t
+
+
+def item_state(it: Item) -> tuple:
+    """항목 하나의 (상태, 설명). 대상이 여럿이면 가장 나쁜 상태와 해당 cell."""
+    sts = [(t, *s.state()) for t, _, s in it]
+    if len(sts) == 1:
+        return sts[0][1:]
+    worst = next(k for k in ("fail", "stale", "todo", "done") if any(x[1] == k for x in sts))
+    if worst == "done":
+        return "done", ""
+    if worst == "todo" and all(x[1] == "todo" and not x[2] for x in sts):
+        return "todo", ""
+    return worst, ", ".join(f"{_short(t)} {n or '안 함'}" for t, k, n in sts if k != "done")
+
+
+def stage_line(plan: List[tuple], stage: str) -> tuple:
+    """메인 메뉴 한 줄: (상태, 글)."""
+    from core.pipeline import MARK, SIM, sim_text
+    its = items_of(plan, stage)
+    st = [(it[0][2].label, *item_state(it)) for it in its]
+    if all(x[1] == "done" for x in st):
+        return "done", f"{MARK['done']} {stage}"
+    if all(x[1] == "todo" and not x[2] for x in st):
+        return "todo", f"{MARK['todo']} {stage}"
+    worst = next(k for k in ("fail", "stale", "todo") if any(x[1] == k for x in st))
+    if stage == SIM:                        # 폴더별 수는 단계 화면에. 여기는 합계만
+        return worst, f"{MARK[worst]} {stage} ({sim_text([s.counts() for it in its for _, _, s in it])})"
+    if len({t for it in its for t, _, _ in it}) > 1:      # cell 이 여럿이면 cell 마다 한 마디로. 항목은 단계 화면에
+        by: Dict[str, set] = {}
+        for it in its:
+            for t, _, s in it:
+                by.setdefault(_short(t), set()).add(s.state()[0])
+        word = [(t, "실패" if "fail" in v else "다시 필요" if "stale" in v else "안 함" if v == {"todo"} else "일부 남음")
+                for t, v in by.items() if v != {"done"}]
+        return worst, f"{MARK[worst]} {stage} (" + ", ".join(f"{t} {w}" for t, w in word) + ")"
+    groups: Dict[str, List[str]] = {}
+    for lab, k, note in st:
+        if k != "done":
+            groups.setdefault(note or "안 함", []).append(lab)
+    return worst, f"{MARK[worst]} {stage} (" + " / ".join(
+        k if len(v) == len(st) else f"{', '.join(v) if len(v) < 4 else f'{len(v)}개'} {k}" for k, v in groups.items()) + ")"
+
+
+def run_step(s, extra: Sequence[str] = ()) -> int:
+    """한 항목을 실행하고 결과를 기록한다."""
+    rc = run_one(s.script, s.args + list(extra))
+    s.finish(rc)
+    return rc
+
+
+def run_items(its: List[Item], pending: bool) -> None:
+    """시뮬레이션이 아닌 항목들을 실행. 대상 하나가 실패해도 나머지는 한다. pending 이면 안 끝난 것만."""
+    bad = []
+    for it in its:
+        for t, _, s in it:
+            if pending and s.state()[0] == "done":
+                continue
+            lab = f"{_short(t)} · {s.label}" if len(TARGETS) > 1 else s.label
+            print(f"\n=== {s.stage}: {lab} ===")
+            rc = run_step(s)
+            if rc == 130:
+                return
+            if rc:
+                bad.append(lab)
+    print(f"\n실패: {', '.join(bad)}" if bad else "\n끝났습니다.")
+
+
+def submit(xs: List[tuple], extra: Sequence[str] = ()) -> bool:
+    """시뮬레이션 항목들을 모두 제출한 뒤 끝까지 함께 관리한다. → 다음 단계로 가도 되면 True."""
+    by: Dict[str, tuple] = {}
+    for t, g, s in xs:                       # 대상마다 폴더를 모아 한 번에 제출
+        by.setdefault(t, (g, []))[1].append(s)
+    ver = opts()["version"]
+    done = []
+    for t, (g, ss) in by.items():
+        print(f"\n=== 시뮬레이션: {_short(t) + ' · ' if len(by) > 1 else ''}{', '.join(s.label for s in ss)} ===")
+        args = ["--config", t, "--no-wait"] + [a for s in ss for a in ("--dir", str(s.sim_dir))]
+        rc = run_one("00s_simulate.py", args + (["--version", ver] if ver else []) + list(extra) + _clean_also(done))
+        for s in ss:
+            s.forget()
+        if rc == 130:
+            print("\n멈췄습니다. 이미 제출한 job 은 계속 돕니다. 시뮬레이션 단계를 다시 실행하면 이어서 관리합니다.")
+            return False
+        done.append((t, g, [s.sim_dir for s in ss]))
     try:
-        wait_many(items)
+        ok = wait_many(done)
     except KeyboardInterrupt:
-        print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 같은 메뉴를 다시 실행하면 이어서 관리합니다.")
+        print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 시뮬레이션 단계를 다시 실행하면 이어서 관리합니다.")
+        ok = False
+    for _, _, s in xs:
+        s.forget()
+    return ok
 
 
-def m_extract(c: str, cfg) -> None:
+# ---------------------------------------------------------------------------
+# 단계 화면
+# ---------------------------------------------------------------------------
+def stage_screen(stage: str, pairs: List[tuple]) -> None:
+    from core.pipeline import DECK, EVAL, EXTRACT, MARK, SIM, TRAIN
+    c, cfg = pairs[0]
+    okeys = {SIM: ["version"], EXTRACT: ["workers", "save_samples"], TRAIN: ["threads", "fit_rows"],
+             EVAL: ["threads"]}.get(stage, [])
+    while True:
+        plan = plans(pairs)
+        its = items_of(plan, stage)
+        if stage == SIM:
+            for it in its:
+                for _, _, s in it:
+                    s.recount()
+        st = [item_state(it) for it in its]
+        acts = [(f"{MARK[k]} {it[0][2].label}" + (f" ({n})" if n else ""), None) for it, (k, n) in zip(its, st)]
+        left = [it for it, (k, _) in zip(its, st) if k != "done"]
+        if stage == SIM:
+            acts += [("전부 다시 제출 (결과가 있는 덱도)", "redo"), ("상태 모르는 덱까지 제출 (도는 job 이 없을 때)", "resubmit"),
+                     ("부산물만 삭제", "clean"), ("제출할 명령만 보기", "dry"), ("다른 폴더 제출", "dir")]
+        else:
+            acts.append(("전부 다시", "all"))
+        acts += {DECK: [("덱 미리보기", "preview"), ("소량 테스트 덱 만들기", "smoke")],
+                 TRAIN: [("다른 이름(꼬리표)으로 학습", "tag")], EVAL: [("다른 이름(꼬리표) 모델 검증", "tag")]}.get(stage, [])
+        if okeys:
+            o = opts()
+            acts.append(("옵션 (" + ", ".join(_opt_text(k, o[k]) for k in okeys) + ")", "opt"))
+        enter = "" if not left else "전부" if len(left) == len(its) else "안 끝난 것만: " + ", ".join(it[0][2].label for it in left)
+        i = menu(stage, [a for a, _ in acts], enter)
+        if i == BACK:
+            return
+        if i == ENTER:
+            if stage == SIM:
+                submit([x for it in left for x in it if x[2].state()[0] != "done"])
+            else:
+                run_items(left, True)
+            return
+        act = acts[i][1]
+        every = [x for it in its for x in it]
+        if act is None:
+            if stage == SIM:
+                submit(its[i])
+            else:
+                run_items([its[i]], False)
+            return
+        if act == "opt":
+            set_opts(okeys)
+        elif act == "all":
+            run_items(its, False)
+            return
+        elif act == "redo":
+            if yes("결과가 있는 덱까지 전부 다시 제출할까요?", False):
+                submit(every, ["--redo"])
+                return
+        elif act == "resubmit":
+            submit(every, ["--resubmit"])
+            return
+        elif act in ("dry", "clean"):
+            for t, _ in pairs:
+                a = ["--config", t] + [x for u, _, s in every if u == t for x in ("--dir", str(s.sim_dir))]
+                if act == "dry":
+                    run_one("00s_simulate.py", a + ["--dry-run"])
+                else:
+                    run_one("00s_simulate.py", a + ["--clean", "--dry-run"])
+                    if yes("위 부산물을 지울까요?", True):
+                        run_one("00s_simulate.py", a + ["--clean"])
+        elif act == "dir":
+            d = ask("덱 폴더 경로")
+            if d:
+                run_one("00s_simulate.py", ["--config", c, "--dir", d]
+                        + (["--version", opts()["version"]] if opts()["version"] else []))
+        elif act == "preview":
+            xs = [it for it in its if it[0][2].preview]
+            j = choose("덱 미리보기", [it[0][2].label for it in xs], default=0)
+            if j >= 0:
+                for t, _, s in xs[j]:
+                    run_one(s.script, s.args + ["--preview"])
+        elif act == "smoke":
+            n = ask("Vop 당 개수", 3, int)
+            mode = pick_mode(cfg)
+            xs = [x for it in its for x in it if x[2].rows and mode in ("all", x[2].label)]
+            if mode and n > 0 and (not any(x[2].out[0].is_file() for x in xs)
+                                   or yes(f"이미 만든 덱의 조건 목록이 Vop 당 {n}개로 줄어듭니다. 계속할까요?", False)):
+                for t, _, s in xs:
+                    run_step(s, ["--limit", str(n)])
+        elif act == "tag":
+            _tagged(stage, c, cfg)
+
+
+def _tagged(stage: str, c: str, cfg) -> None:
+    from core.pipeline import TRAIN
     mode = pick_mode(cfg)
     if mode is None:
         return
-    a = ["--config", c, "--mode", mode, "--workers", str(ask("병렬 프로세스 수", 8, int))]
-    if yes("기존 결과 덮어쓰기 (--force)?", True):
-        a.append("--force")
-    if yes("덱별 원시 MC 표본도 저장 (--save-samples, 용량 큼)?", False):
-        a.append("--save-samples")
-    run("01_extract.py", a)
+    a = ["--config", c, "--mode", mode, "--threads", str(opts()["threads"]), "--force"]
+    if stage == TRAIN:
+        i = choose("학습 데이터", ["조건 15 % 를 빼고 (검증용)", "전체"], default=0)
+        tag = _name("꼬리표") if i >= 0 else None
+        if tag:
+            run("02_train.py", a + (["--holdout", "0"] if i else []) + ["--tag", tag, "--fit-rows", str(opts()["fit_rows"])])
+    else:
+        tag = _name("꼬리표")
+        if tag:
+            run("03_evaluate.py", a + ["--tag", tag])
 
 
-def m_train(c: str, cfg) -> None:
-    mode = pick_mode(cfg)
-    if mode is None:
-        return
-    a = ["--config", c, "--mode", mode]
-    i = choose("학습 방식", ["검증용: 조건 15 % hold-out (평가 단계에서 오차 확인)", "최종: 전체 데이터로 학습 (hold-out 0)"],
-               default=0)
-    if i < 0:
-        return
-    if i == 1:
-        a += ["--holdout", "0", "--tag", ask("결과 폴더 꼬리표 (예: all)", "all")]
-    a += ["--threads", str(ask("CPU 스레드 수", 4, int)), "--fit-rows", str(ask("하이퍼파라미터 학습 행 수", 3000, int))]
-    if yes("기존 결과 덮어쓰기 (--force)?", True):
-        a.append("--force")
-    run("02_train.py", a)
-
-
-def m_eval(c: str, cfg) -> None:
-    mode = pick_mode(cfg)
-    if mode is None:
-        return
-    a = ["--config", c, "--mode", mode, "--threads", str(ask("CPU 스레드 수", 4, int))]
-    t = ask("학습 꼬리표 (없으면 Enter)", "")
-    if t:
-        a += ["--tag", t]
-    a.append("--force")
-    run("03_evaluate.py", a)
-
-
+# ---------------------------------------------------------------------------
+# 기타
+# ---------------------------------------------------------------------------
 def m_corners(c: str, cfg) -> None:
-    i = choose("Global corner 위치 (00c_corners, Vtsat)", ["Vtsat 덱 만들기 (gen)", "결과 → corners.json (extract)"],
-               default=0)
+    i = choose("Vtsat 를 다른 온도로", ["덱 만들기", "결과 추출"], default=0)
     if i < 0:
         return
     t = pick_temp()
     if t is None:
         return
-    a = ["gen" if i == 0 else "extract", "--config", c] + t
-    if i == 0 and yes("기존 덱 덮어쓰기 (--force)?", False):
-        a.append("--force")
-    run("00c_corners.py", a)
+    run("00c_corners.py", ["gen" if i == 0 else "extract", "--config", c] + t + (["--force"] if i == 0 else []))
 
 
-def m_corner_mc(c: str, cfg) -> None:
-    i = choose("Signoff corner 보정 (00d_corner_mc, FSG/SFG 실제 corner MC)",
-               ["덱 미리보기", "덱 만들기 (gen, mode 당 corner 2 x Vop 5 x n_points, 기본 100개)", "결과 추출 (extract)", "보정 파일 만들기 (fit, 02_train 뒤. model.pkl 은 그대로)"],
-               default=0)
-    if i < 0:
-        return
+def m_budget(c: str, cfg) -> None:
     mode = pick_mode(cfg)
+    if mode is not None:
+        run("tools/budget_curve.py", ["--config", c, "--mode", mode, "--sizes",
+                                      ask("덱 수 목록", "250,500,750,1000,1250,1500,2000"),
+                                      "--threads", str(opts()["threads"])])
+
+
+def m_sigma(c: str, cfg) -> None:
+    mode = pick_mode(cfg, allow_all=False)
     if mode is None:
         return
-    act = ["gen", "gen", "extract", "fit"][i]
-    a = [act, "--config", c, "--mode", mode]
-    if i == 0:
-        a.append("--preview")
-    if i == 1 and yes("기존 덱 덮어쓰기 (--force)?", False):
-        a.append("--force")
-    if i == 2:
-        a += ["--workers", str(ask("병렬 프로세스 수", 4, int))]
-    run("00d_corner_mc.py", a)
-
-
-def m_tools(c: str, cfg) -> None:
-    i = choose("분석 도구", ["Vop 당 덱 수 평가 (budget_curve: 몇 개면 충분한가)",
-                          "sigma 진단 (diagnose_sigma: 축 읽기·sigma 이상 확인)"], default=0)
-    if i < 0:
+    ds = Path(cfg["work_dir"]) / "01_extract" / f"dataset_{mode}.csv"
+    a = [str(ask("dataset csv", str(ds)))]
+    if not Path(a[0]).is_file():
+        print(f"  → 파일이 없습니다: {a[0]} (먼저 결과 추출을 실행하세요)")
         return
-    if i == 0:
-        mode = pick_mode(cfg)
-        if mode is None:
-            return
-        a = ["--config", c, "--mode", mode, "--sizes", ask("덱 수 목록", "250,500,750,1000,1250,1500,2000"),
-             "--threads", str(ask("CPU 스레드 수", 4, int))]
-        run("tools/budget_curve.py", a)
-    else:
-        mode = pick_mode(cfg, allow_all=False)
-        if mode is None:
-            return
-        ds = Path(cfg["work_dir"]) / "01_extract" / f"dataset_{mode}.csv"
-        a = [str(ask("dataset csv", str(ds)))]
-        if not Path(a[0]).is_file():
-            print(f"  → 파일이 없습니다: {a[0]} (먼저 결과 추출을 실행하세요)")
-            return
-        cond = ask("conditions_<mode>.csv (없으면 Enter)", "")
-        if cond:
-            a.append(cond)
-        run("tools/diagnose_sigma.py", a)
+    cond = ask("conditions_<mode>.csv (없으면 Enter)", "")
+    run("tools/diagnose_sigma.py", a + ([cond] if cond else []))
 
 
 def m_studio(c: str, cfg) -> None:
-    a = ["--config", c]
-    s = ask("화면 배율 (예: 1.25, 그대로면 Enter)", "")
-    if s:
-        a += ["--scale", s]
-    run_one("04_studio.py", a)
+    s = opts()["scale"]
+    run_one("04_studio.py", ["--config", c] + (["--scale", s] if s else []))
 
 
-def m_status(c: str, cfg) -> None:
-    """지금까지 만들어진 결과 한눈에."""
+def m_files(c: str, cfg) -> None:
+    """만들어진 결과 파일."""
     for t, g in load_all(c):
-        _status_one(t, g)
+        wd = Path(g["work_dir"])
+        print(f"\n{t}  {wd.resolve()}")
+        for lab, pat in [("덱 생성 요약", "00_gen_decks/gen_*.md"), ("Corner 위치", "00c_corners/**/corners.json"),
+                         ("추출 데이터", "01_extract/dataset_*.csv"), ("QC 리포트", "01_extract/qc_*.md"),
+                         ("Corner MC", "00d_corner_mc/*/dataset_*.csv"), ("학습 모델", "02_train/*/model.pkl"),
+                         ("Corner 보정", "00d_corner_mc/*/correction.pkl"), ("보정 리포트", "00d_corner_mc/*/fit_*.md"),
+                         ("평가 리포트", "03_evaluate/**/*.md"), ("덱 수 평가", "02b_budget/*/budget.md"),
+                         ("시뮬레이션 로그", "00s_simulate/run_*.log")]:
+            hits = sorted(glob.glob(str(wd / pat), recursive=True))
+            if hits:
+                print(f"  {lab}: " + ", ".join(str(Path(h).relative_to(wd)) for h in hits[-4:]))
 
 
-def _status_one(c: str, cfg) -> None:
-    wd = Path(cfg["work_dir"])
-    print(f"\n설정 {c}\nwork_dir {wd.resolve()}")
-    checks = [("덱 생성 요약", "00_gen_decks/gen_*.md"), ("Corner 위치", "00c_corners/**/corners.json"),
-              ("Corner MC 데이터", "00d_corner_mc/*/dataset_*.csv"), ("Corner 보정", "00d_corner_mc/*/correction.pkl"),
-              ("추출 데이터", "01_extract/dataset_*.csv"), ("QC 리포트", "01_extract/qc_*.md"),
-              ("학습 모델", "02_train/*/model.pkl"), ("덱 수 평가", "02b_budget/*/budget.md"),
-              ("평가 리포트", "03_evaluate/**/*.md"), ("시뮬레이션 로그", "00s_simulate/run_*.log")]
-    for lab, pat in checks:
-        hits = sorted(glob.glob(str(wd / pat), recursive=True))
-        print(f"  {'✓' if hits else '·'} {lab:<14} " + (", ".join(str(Path(h).relative_to(wd)) for h in hits[:4])
-                                                         + (" …" if len(hits) > 4 else "") if hits else "-"))
-    for m, mm in cfg["modes"].items():
-        d = Path(mm.get("deck_out_dir") or wd / "00_gen_decks" / m)
-        if d.is_dir():
-            import importlib
-            sim = importlib.import_module("00s_simulate")
-            print(f"  · {m} 덱 폴더 {d}\n      {sim.status_line(sim.make_tracker(cfg, [d]).classify())}")
+def m_etc(c: Optional[str]) -> Optional[str]:
+    fns = [m_files, m_budget, m_sigma, m_corners]
+    i = choose("기타", ["결과 파일 목록", "덱 수 평가 (Vop 당 몇 개면 충분한가)", "sigma 진단", "Vtsat 를 다른 온도로 뽑기",
+                      f"{_opt_text('scale', opts()['scale'])}", "예전 JSON 설정 그대로 쓰기"])
+    if i < 0:
+        return c
+    if i == 4:
+        set_opts(["scale"])
+    elif i == 5:
+        p = pick_json(c)
+        if p:
+            TARGETS[:] = [p]
+            return _remember(p)
+    else:
+        cfgs = load_all(c) if c else []
+        if cfgs:
+            fns[i](c, cfgs[0][1])
+        elif not c:
+            print("  → 먼저 대상을 고르세요")
+    return c
 
 
 def _sim():
@@ -715,10 +850,6 @@ def _sim():
 def _clean_also(items) -> List[str]:
     """먼저 제출한 cell 들: 다음 cell 을 제출하는 동안에도 부산물을 정리하게 한다."""
     return [x for t, _, _ in items for x in ("--clean-also", t)]
-
-
-def wait_sims(cfg, dirs: List[Path], cfg_path: Optional[str] = None) -> bool:
-    return wait_many([(cfg_path or cfg["_path"], cfg, dirs)])
 
 
 def wait_many(items) -> bool:
@@ -754,78 +885,66 @@ def wait_many(items) -> bool:
             sent.append((t, g, dirs))
 
 
-def m_all(c: str, cfg) -> None:
-    """진행 순서대로 안 끝난 단계만 한번에. 대상이 여럿이면 덱 생성과 제출을 모두 끝낸 뒤 결과를 기다린다."""
-    from core.pipeline import build_plan, corners_enabled
-    pairs = [(c, cfg)] if len(TARGETS) < 2 or TARGETS[0] != c else load_all(c)
+def m_all(pairs: List[tuple]) -> None:
+    """안 끝난 단계를 끝까지. 대상이 여럿이면 덱 생성과 제출을 모두 끝낸 뒤 결과를 함께 기다린다."""
+    from core.pipeline import DECK, MARK, SIM, STAGES
+    plan = plans(pairs)
     many = len(pairs) > 1
-    todo, finished = [], []
-    print("\n진행 순서와 상태 (✓ 끝남, ○ 할 일)")
-    for t, g in pairs:
-        if many:
-            print(f" {t}")
-        grp = None
-        for s in build_plan(g, t):
-            ok = s.done()
-            if s.group != grp:
-                grp = s.group
-                print(f"  [{grp}]")
-            print(f"    {'✓' if ok else '○'} {s.label}")
-            if not ok:
-                todo.append((t, g, s))
-            elif s.sim_dirs:
-                finished.append((t, g, s.sim_dirs))
-        if not corners_enabled(g):
-            print("  (설정에 corners.template 파일이 없어 corner 단계는 뺐습니다)")
-    if finished:              # 지난번에 기다리다 멈춘 뒤 끝난 job 의 부산물
-        from core.jobs import Group
-        old = Group([_sim().make_tracker(g, dirs) for _, g, dirs in finished])
-        _sim().check(old)
-        _sim().print_clean(old)
+    skip = set()
+    part = [(t, s) for t, _, s in plan if s.rows and s.out[0].is_file() and s.state()[0] == "todo"]
+    if part:
+        i = choose("학습 덱이 일부만 있습니다: " + ", ".join(f"{_short(t) + ' ' if many else ''}{s.label} {s.state()[1]}"
+                                                  for t, s in part),
+                   ["나머지 덱도 만들어 진행", "있는 덱만으로 진행"], default=0, back="취소")
+        if i < 0:
+            return
+        if i == 1:
+            skip = {id(s) for _, s in part}
+
+    def pending(s) -> bool:
+        return id(s) not in skip and s.state()[0] != "done"
+    todo = [x for x in plan if pending(x[2])]
     if not todo:
-        print("\n모든 단계가 끝나 있습니다. 다시 하려면 단계별 메뉴에서 실행하세요.")
+        print("\n모든 단계가 끝나 있습니다.")
         return
-    # 덱 생성(전부) → 제출(전부) → 기다리기(전부) → 나머지 (대상 순서대로)
-    order = [x for x in todo if x[2].group == "덱 생성"], [x for x in todo if x[2].sim_dirs], \
-            [x for x in todo if x[2].group != "덱 생성" and not x[2].sim_dirs]
-    print(f"\n할 일 {len(todo)}개를 위 순서대로 실행합니다. 실패하면 거기서 멈춥니다.")
+    print("\n할 일")
+    for stage in STAGES:
+        its = items_of(todo, stage)
+        if its:
+            cells = {t: _short(t) for it in its for t, _, _ in it}
+            kinds = [item_state(it)[0] for it in its]
+            mark = MARK[next(k for k in ("fail", "stale", "todo") if k in kinds)]
+            print(f"  {mark} {stage}: " + ", ".join(it[0][2].label for it in its)
+                  + (f"  [{', '.join(cells.values())}]" if many else ""))
+    if any(x[2].stage in (DECK, SIM) for x in todo):
+        print("  새 결과가 나오면 결과 추출부터 다시 합니다.")
     if not yes("진행할까요?", True):
         return
 
-    def step(t, s) -> bool:
-        if s.done():          # 앞 단계가 같이 끝냈을 수 있음
-            return True
-        lab = f"{t} · {s.label}" if many else s.label
-        print(f"\n=== {s.group}: {lab} ===")
-        if run_one(s.script, s.args) == 0:
-            return True
-        print(f"\n'{lab}' 에서 멈췄습니다. 위 메시지를 확인하고 고친 뒤 다시 '남은 단계 한번에 진행'을 누르세요.")
-        return False
-    for t, g, s in order[0]:
-        if not step(t, s):
-            return
-    # 제출이 일부 실패해도 이미 낸 job 은 끝까지 관리한다. 못 낸 덱은 wait_many 가 끝에서 다시 낼지 묻는다
-    items = []
-    for t, g, s in order[1]:
-        print(f"\n=== {s.group}: {t + ' · ' if many else ''}{s.label} ===")
-        if run_one(s.script, s.args + _clean_also(items)) == 130:
-            print("\n멈췄습니다. 이미 제출한 job 은 계속 돕니다. 다시 '남은 단계 한번에 진행'을 누르면 이어서 관리합니다.")
-            return
-        items.append((t, g, s.sim_dirs))
-    try:
-        if items and not wait_many(items):
-            print("\n멈췄습니다. 다시 '남은 단계 한번에 진행'을 누르면 이어서 합니다.")
-            return
-    except KeyboardInterrupt:
-        print("\n기다리기를 멈췄습니다. job 은 계속 돕니다. 다시 '남은 단계 한번에 진행'을 누르면 이어서 관리합니다.")
+    def go(stage: str, target: Optional[str] = None) -> bool:
+        for t, _, s in plan:
+            if s.stage != stage or target not in (None, t) or not pending(s):
+                continue
+            lab = f"{_short(t)} · {s.label}" if many else s.label
+            print(f"\n=== {stage}: {lab} ===")
+            if run_step(s):
+                print(f"\n'{stage}: {lab}' 에서 멈췄습니다. 고친 뒤 메인 메뉴에서 Enter 를 누르면 여기부터 이어서 합니다.")
+                return False
+        return True
+    if not go(DECK):
         return
-    for t, g, s in order[2]:
-        if not step(t, s):
-            return
-    print("\n모두 끝났습니다. 결과 확인:")
-    m_status(c, cfg)
-    print("  리포트: 01_extract/qc_<mode>.md, 03_evaluate/<mode>/eval.md, 00d_corner_mc/<mode>/fit_<mode>.md\n"
-          "  GUI: 메인 메뉴의 'GUI 실행'")
+    for _, _, s in plan:
+        if s.stage == SIM:
+            s.recount()
+    sims = [x for x in plan if x[2].stage == SIM and pending(x[2])]
+    if sims and not submit(sims):
+        return
+    for t, _ in pairs:                      # 뒤 단계는 대상마다 끝까지
+        for stage in STAGES[2:]:
+            if not go(stage, t):
+                return
+    print("\n모두 끝났습니다.")
+    m_files(pairs[0][0], pairs[0][1])
 
 
 def m_publish(c: str, cfg) -> None:
@@ -869,58 +988,66 @@ def m_publish(c: str, cfg) -> None:
                 load_model(p, log=lambda m: print(f"    {m}"))
 
 
-MENU = [
-    ("현황 보기 (어디까지 했는지)", m_status),
-    ("남은 단계 한번에 진행 (덱 생성 → 시뮬레이션 → 추출 → 학습 → 평가 → corner 보정)", m_all),
-    ("덱 생성 (00_gen_decks)", m_gen),
-    ("PrimeSim 시뮬레이션 실행 (primesim_sub 배치)", m_sim),
-    ("결과 추출 + QC (01_extract)", m_extract),
-    ("학습 (02_train)", m_train),
-    ("검증 / 평가 (03_evaluate)", m_eval),
-    ("Global corner 위치 (00c_corners, Vtsat)", m_corners),
-    ("Signoff corner 보정 (00d_corner_mc)", m_corner_mc),
-    ("분석 도구 (덱 수 평가, sigma 진단)", m_tools),
-    ("GUI 실행 (Vmin Studio)", m_studio),
-    ("학습 결과를 공용 폴더에 올리기 (GUI 추천 모델)", m_publish),
-]
-
-
 def main(argv: Optional[List[str]] = None) -> None:
+    from core import nodeconf as nc
+    from core.pipeline import STAGES
     ap = argparse.ArgumentParser(description="vminkit 통합 메뉴")
     ap.add_argument("--config", nargs="*", default=None,
                     help="node/cell/PDK (예: 8nm/HD/LPP_v1.1, 여러 개 가능) 또는 설정 json 경로")
     a = ap.parse_args(argv)
-    print("=" * 70 + "\n vminkit · SRAM Vmin 예측 도구 (숫자로 고르고, Enter 는 [기본값])\n" + "=" * 70)
+    print(f"vminkit · SRAM Vmin 예측 도구\n작업 폴더 {Path.cwd()}")
+
+    def usable(x: str) -> bool:
+        t = nc.parse_spec(x)
+        return Path(x).is_file() or bool(t and t.cell in nc.list_files(t.node, "cells")
+                                         and t.pdk in nc.list_files(t.node, "pdk"))
     if a.config:
         TARGETS[:] = [str(Path(x).resolve()) if Path(x).is_file() else x for x in a.config]
-        c: Optional[str] = TARGETS[0]
-    else:
-        c = pick_config(None)
-    cfgs = load_all(c) if c else []
+    else:                                   # 마지막에 쓰던 대상
+        TARGETS[:] = [x for x in _state().get("targets") or _state().get("recent", [])[:1] if usable(x)]
+    c: Optional[str] = TARGETS[0] if TARGETS else pick_config(None)
     while True:
-        head = "메인 메뉴 · 대상: " + (", ".join(TARGETS if len(TARGETS) > 1 else [c]) if c else "(없음)")
-        if c and not cfgs:
-            head += "  [설정 오류]"
-        i = choose(head, [t for t, _ in MENU] + ["대상 바꾸기 · PDK 업데이트 · 새 cell 만들기"], back="종료")
-        if i < 0:
+        if c and _state().get("targets") != TARGETS:
+            _remember(c)
+            st = _state()
+            st["targets"] = list(TARGETS)
+            _save_state(st)
+        pairs = load_all(c) if c else []     # INI 를 고쳤을 수 있으니 매번 다시 읽는다
+        lines, first = list(STAGES), 0
+        if pairs:
+            plan = plans(pairs)
+            st5 = [stage_line(plan, s) for s in STAGES]
+            lines = [x[1] for x in st5]
+            first = next((i for i, x in enumerate(st5, 1) if x[0] != "done"), 0)
+        head = (", ".join(TARGETS) if c else "(대상 없음)") + ("  [설정 오류]" if c and not pairs else "")
+        is_json = bool(c) and Path(c).is_file()
+        i = menu(head, lines + ["GUI 실행", "공용 폴더에 올리기", "대상 바꾸기 · INI 설정 (PDK 업데이트, 새 cell)",
+                                "기타 (분석 도구, JSON 설정)"] + (["이 JSON 을 INI 로 바꾸기"] if is_json else []),
+                 (f"{first}번부터 끝까지 한번에" if first < len(STAGES) else f"{first}번 실행") if first else "", back="종료")
+        if i == BACK:
             print("종료합니다.")
             return
-        if i == len(MENU):
-            c = pick_config(c)
-            cfgs = load_all(c) if c else []
-            continue
-        cfgs = load_all(c) if c else []        # INI 를 고쳤을 수 있으니 실행 직전에 다시 읽는다
-        if not cfgs:
-            print("  → 위 항목을 INI 에서 고친 뒤 다시 고르거나, 다른 대상을 고르세요" if c else "  → 먼저 실행할 대상을 고르세요")
-            if not c:
-                c = pick_config(c)
-            continue
         try:
-            MENU[i][1](c, cfgs[0][1])
+            if i == 7:
+                c = pick_config(c)
+            elif i == 8:
+                c = m_etc(c)
+            elif i == 9:
+                c = convert_json(c, c)
+            elif not pairs:
+                print("  → 위 항목을 INI 에서 고치거나 다른 대상을 고르세요" if c else "  → 먼저 대상을 고르세요")
+                if not c:
+                    c = pick_config(c)
+            elif i == ENTER:
+                m_all(pairs)
+            elif i < len(STAGES):
+                stage_screen(STAGES[i], pairs)
+            elif i == 5:
+                m_studio(c, pairs[0][1])
+            else:
+                m_publish(c, pairs[0][1])
         except KeyboardInterrupt:
             print("\n(취소)")
-            continue
-        pause()
 
 
 if __name__ == "__main__":
