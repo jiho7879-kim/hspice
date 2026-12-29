@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -258,17 +259,18 @@ def waiting(L):
     """--wait: 하나가 kill 되어도 나머지를 끝까지 기다리고, 기다리는 동안 부산물을 지운다."""
     L.deck("A", "B", "C")
     plan = [lambda: L.finish("A", "EXIT", rows=None), lambda: L.finish("B"), lambda: L.finish("C")]
-    real, seen = sim.time.sleep, []
+    seen = []
 
     def tick(_):
         if plan:
             plan.pop(0)()
             seen.append(".log" in L.left("B"))
-    sim.time.sleep = tick
+    # 전역 time.sleep 을 바꾸면 subprocess 내부의 sleep 까지 tick 이 되므로 00s_simulate 의 time 만 바꾼다
+    sim.time = SimpleNamespace(time=time.time, strftime=time.strftime, sleep=tick)
     try:
         assert L.go("--wait") == 1
     finally:
-        sim.time.sleep = real
+        sim.time = time
     assert not plan and L.states() == {"A": "failed", "B": "done", "C": "done"}
     assert seen == [False, True, False]         # B 는 C 가 끝나기 전에 정리됨
     assert L.left("C") == [".in", ".md0"] and ".log" in L.left("A")
