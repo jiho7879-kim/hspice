@@ -80,7 +80,7 @@ def main():
         cp.write_text(json.dumps(cfg))
         os.environ["PATH"] = str(tmp / "bin") + os.pathsep + os.environ["PATH"]
 
-        answers = iter(["y", "1", "60"])          # 진행? / 확인 간격 / 멈춤 기준
+        answers = iter(["y"])                     # 진행?
         builtins.input = lambda prompt="": (print(prompt, end=""), next(answers, ""))[1]
         conf = start.load_cfg(str(cp))
         from core.pipeline import build_plan

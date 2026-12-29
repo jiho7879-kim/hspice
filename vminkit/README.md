@@ -69,7 +69,7 @@ python vminkit/00s_simulate.py --config ... --target decks --dry-run       # 명
 python vminkit/00s_simulate.py --config ... --target decks                 # 학습 덱 (corners / corner_mc 도 가능)
 python vminkit/00s_simulate.py --config ... --dir /path/to/decks           # 폴더 직접
 python vminkit/00s_simulate.py --config ... --target decks --status        # 상태만 보기
-python vminkit/00s_simulate.py --config ... --target decks --wait          # 끝날 때까지 기다리며 부산물 정리
+python vminkit/00s_simulate.py --config ... --target decks --no-wait       # 제출만 하고 끝내기
 python vminkit/00s_simulate.py --config ... --target decks --clean --dry-run   # 이미 끝난 폴더에서 지울 파일 보기
 ```
 
@@ -94,7 +94,9 @@ version 은 `deck_template.values.SPICE_LIB` 의 .lib 에서 `PrimeSim HSPICE:` 
 두었다가 새 결과가 완전하면 지운다.
 
 **부산물 정리**: 결과가 완전하고 job 이 끝난 덱의 `.out` `.log` `.lis` `.pvadir` 등을 지운다. 입력(`.in` 등), `.md0`/`.mt0` 등
-측정 결과, csv 는 남긴다. 실패한 덱은 원인을 볼 수 있게 전부 남긴다. 제출하는 동안과 `--wait` 중에 자동으로 돌고, `--no-clean` 이나
+측정 결과, csv 는 남긴다. 실패한 덱은 원인을 볼 수 있게 전부 남긴다. 별도 메뉴나 확인 없이, 제출하는 동안과 RUN/PEND 를
+집계하는 동안(기본 60초마다, `simulate.poll_sec`) 끝난 덱부터 계속 지운다. 도구를 중간에 끄면 job 은 계속 돌고, 같은 명령을 다시
+실행하면 이어서 관리한다. 터미널을 닫아도 계속하려면 tmux 나 nohup 안에서 실행한다. `--no-clean` 이나
 설정 `"simulate": {"cleanup": {"enabled": false}}` 로 끈다. 더 남길 파일은 `"cleanup": {"keep": ["*.lis"]}`.
 
 명령을 바꾸려면 설정 `"simulate": {"command": "primesim_sub -spice -v {version} -short -i {deck} -o {out}"}`.
