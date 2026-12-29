@@ -152,7 +152,9 @@ def check(tr: J.Tracker) -> Dict[str, Any]:
 
 def status_line(cl: Dict[str, Any]) -> str:
     n = {k: len(cl[k]) for k in J.STATES}
-    s = f"전체 {sum(n.values())}개: 결과 있음 {n['done']} · 대기/실행 {n['active']} · 실패 {n['failed']} · 미제출 {n['new']}"
+    st = dict({"RUN": 0, "PEND": 0}, **cl["stat"])
+    s = (f"전체 {sum(n.values())}개: 결과 있음 {n['done']} · " + " · ".join(f"{k} {v}" for k, v in st.items())
+         + f" · 실패 {n['failed']} · 미제출 {n['new']}")
     if n["changed"]:
         s += f" · 덱이 바뀜 {n['changed']}"
     if n["unknown"]:
@@ -162,6 +164,12 @@ def status_line(cl: Dict[str, Any]) -> str:
 
 def print_status(cl: Dict[str, Any]) -> None:
     print("  " + status_line(cl))
+    if cl["queue"]:
+        print("  LSF 큐의 내 job 전체: " + " · ".join(f"{k} {v}" for k, v in cl["queue"].items())
+              + (f"  (다른 폴더나 다른 도구에서 낸 대기/실행 {cl['others']}개 포함)" if cl["others"] else ""))
+    if not cl["bjobs"]:
+        for t in cl["notes"]:
+            print(f"    조회 실패: {t}")
     for k, lab in (("failed", "실패"), ("unknown", "상태 모름")):
         for p in cl[k][:10]:
             print(f"    {lab}: {p}")
@@ -270,7 +278,7 @@ def run(tr: J.Tracker, version: str, template: str, redo: bool, dry: bool, jobs:
                     print(f"  제출 {i + 1}/{len(todo)} ({time.time() - t0:.0f}s)", flush=True)
                 if tr.clean_on and time.time() - last > CLEAN_EVERY:     # 제출이 오래 걸리면 그동안 끝난 것부터 정리
                     t2 = tr.reopen()
-                    t2.classify()
+                    print("  " + status_line(t2.classify()), flush=True)
                     for q in todo:
                         if q not in seen:
                             t2.state[q] = "active"      # 지금 막 제출되는 중일 수 있으니 건드리지 않는다

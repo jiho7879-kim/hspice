@@ -41,10 +41,13 @@ version 은 `deck_template.values.SPICE_LIB` 의 .lib 에서 `PrimeSim HSPICE:` 
 | 상태 | 뜻 | 다시 실행하면 |
 | --- | --- | --- |
 | 결과 있음 | job 이 끝났고 결과 내용이 완전함 (MC: avg/std 행 또는 표본 수가 monte 값 이상) | 건너뜀 (`--redo` 면 제출) |
-| 대기/실행 | LSF 에 살아 있음 (결과 파일이 보여도) | 건너뜀 (`--redo` 도 안 냄) |
+| RUN, PEND 등 대기/실행 | LSF 에 살아 있음 (결과 파일이 보여도) | 건너뜀 (`--redo` 도 안 냄) |
 | 실패 | kill 됐거나 끝났는데 결과가 없음·잘림 | 제출 |
 | 덱이 바뀜 | 제출한 뒤 덱 내용이 달라짐 | 제출 |
 | 상태 모름 | JOBID 를 모르거나 bjobs 가 답하지 않음 | 안 냄 (`--resubmit` 면 제출) |
+
+`대기/실행` 은 화면에서 RUN, PEND (그 밖에 SSUSP 등)로 나누어 덱 수를 센다. `--status` 는 LSF 큐의 내 job 전체 수도 같이 보여 주므로
+`bjobs` 결과와 바로 비교할 수 있고, 조회가 안 되면 실행한 명령과 실제 출력을 보여 준다.
 
 제출 기록은 덱 폴더의 `.vminkit_jobs.jsonl` (예전 `.vminkit_submitted` 도 읽음). 다시 제출할 때 옛 결과는 `.stale` 을 붙여
 두었다가 새 결과가 완전하면 지운다.
