@@ -35,6 +35,7 @@ nodes/                      공용 폴더(vminkit/nodes)와 내 작업 폴더(no
 work/8nm/HD/LPP_v1.1/       결과. config.json = 합쳐진 최종 적용값
 ```
 
+- 예시 파일은 `configs/nodes_example/` 에 있다. 직접 편집하려면 `cp -r vminkit/configs/nodes_example 작업폴더/nodes` 뒤 TODO 를 채운다.
 - **PDK 업데이트**: 메뉴 "PDK 업데이트" 에서 기존 PDK 를 복사해 VERSION 과 SPICE_LIB 만 바꾸고, 돌릴 cell 을 고른다 (여러 개 가능).
 - 특정 cell 만 다르면 PDK 파일에 덮어쓸 값만 적는다.
 

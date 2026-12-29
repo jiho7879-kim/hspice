@@ -76,6 +76,15 @@ def main():
         os.environ["PATH"] = str(tmp / "bin") + os.pathsep + os.environ["PATH"]
         os.chdir(me)
 
+        # 저장소의 예시 INI 는 프로그램 양식과 같고, 그대로 nodes/ 에 복사하면 TODO 만 알려 준다
+        ex = ROOT / "configs" / "nodes_example"
+        assert nc.read_ini(ex / "common.ini") == nc.parse_text(nc.COMMON_TEXT, "c")
+        assert nc.read_ini(ex / "8nm/cells/HD.ini") == nc.parse_text(nc.CELL_TEXT, "c")
+        shutil.copytree(ex, me / "nodes")
+        msg = fails(lambda: load_config("8nm/HD/LPP_v1.0"), "[TEMPLATE] INCLUDE", "[PU] MODEL", "SPICE_LIB")
+        assert "모르는" not in msg and "파일 이름" not in msg, msg
+        shutil.rmtree(me / "nodes")
+
         # 공용 기본값: template 은 common.ini 폴더 기준 상대경로
         com = nc.make_text(nc.COMMON_TEXT, {
             ("TEMPLATE", "INCLUDE"): "../tpl/inc.tpl", ("TEMPLATE", "READ"): "../tpl/snmr.tpl",
