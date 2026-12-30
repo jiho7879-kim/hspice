@@ -213,8 +213,37 @@ def main() -> None:
         _, bad, com, ce, pd = convert(js, tmp)
         bad = [b for b in bad if "deck_out_dir" not in b]
         assert not bad, bad
-        assert f"SNMR_DIR = {tmp}/jw/00_gen_decks/read" in pd      # 이미 만든 덱을 계속 쓴다
+        assert "SNMR_DIR = jw/00_gen_decks/read" in pd      # 이미 만든 덱을 계속 쓴다
         assert "template_dir" in com and "MODES = read" in ce
+
+        # 덱·결과 폴더는 실행 폴더 기준 상대경로로 적는다. 밖에 있는 절대경로와 template 은 그대로
+        js = copy.deepcopy(EXAMPLE)
+        js["modes"]["read"].update(deck_out_dir=f"{tmp}/runs/read", sim_dirs=[f"{tmp}/runs/read", "runs/b", "/data/c"])
+        js["modes"]["write"]["deck_out_dir"] = "../w"
+        (tmp / "link").symlink_to(tmp, target_is_directory=True)
+        js["corners"]["deck_out_dir"] = f"{tmp}/link/runs/tr"
+        _, bad, com, _, pd = convert(js, tmp)
+        for x in ("SNMR_DIR = runs/read", "SNMR_RESULT_DIR = runs/read, runs/b, /data/c", "BWRM_DIR = ../w"):
+            assert f"\n{x}\n" in pd, (x, pd)
+        assert "SNMR = /path/to/" in com and not [b for b in bad if "corners.deck" not in b], bad
+
+        # 예전에 절대경로로 만든 INI 를 상대경로로 고쳐도 '설정이 바뀜' 으로 멈추지 않는다
+        f = nc.has_outputs, nc.validate
+        nc.has_outputs, nc.validate = (lambda *a: True), (lambda *a: None)
+        t = nc.Target("8nm", "HD", "LPP_v1")
+        pf = tmp / "nodes/8nm/pdk/LPP_v1.ini"
+        rel = pf.read_text(encoding="utf-8")
+        pf.write_text(rel.replace("= runs/read", f"= {tmp}/runs/read"), encoding="utf-8")
+        nc.prepare(t, tmp)
+        pf.write_text(rel, encoding="utf-8")
+        nc.prepare(t, tmp)
+        pf.write_text(rel.replace("= runs/read", "= runs/other"), encoding="utf-8")
+        try:
+            nc.prepare(t, tmp)
+            raise AssertionError("다른 폴더인데 안 멈춤")
+        except nc.Changed:
+            pass
+        nc.has_outputs, nc.validate = f
 
         # 대조 도구가 정말 차이를 잡는지
         p = tmp / "nodes/common.ini"

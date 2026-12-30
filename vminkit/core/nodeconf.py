@@ -106,7 +106,7 @@ N_COND = 2000
 # 덱과 결과를 다른 디스크에 둘 때 그 위치 (비우면 work/<node>/<cell>/<PDK>/ 아래)
 DECK_DIR =
 # 덱 폴더 / 결과 폴더를 하나씩 직접 정할 때. cell·PDK 마다 달라야 하므로 여기 말고 PDK 파일의 [cell.DECK] 에 적는다.
-# 결과 폴더(_RESULT_DIR, 여러 개는 쉼표)를 비우면 덱 폴더와 같다. _MC 는 signoff corner MC
+# 상대경로는 프로그램을 실행하는 폴더 기준. 결과 폴더(_RESULT_DIR, 여러 개는 쉼표)를 비우면 덱 폴더와 같다. _MC 는 signoff corner MC
 SNMR_DIR =
 SNMR_RESULT_DIR =
 BWRM_DIR =
@@ -858,7 +858,13 @@ def prepare(t: Target, cwd: Optional[Path] = None, accept: bool = False) -> Path
         for (sec, key), v in dflt.items():
             if (sec, key) not in {("TEMPLATE", "TR")} and v and v != "TODO":
                 oi.setdefault(f"{sec}|{key}", v)
-        ch = [] if old.get("ini") == ini else diff(oi, ini)
+        # 폴더는 적는 방법(절대 / 상대)이 달라도 같은 곳이면 바뀐 것이 아니다
+        here = Path(cwd) if cwd else Path.cwd()
+
+        def same_dirs(d: Dict[str, str]) -> Dict[str, str]:
+            return {k: ", ".join(os.path.realpath(here / Path(os.path.expandvars(x.strip())).expanduser()) for x in v.split(","))
+                    if k.startswith("DECK|") and k.endswith("_DIR") and v else v for k, v in d.items()}
+        ch = [] if old.get("ini") == ini else diff(same_dirs(oi), same_dirs(ini))
         if not ch:
             return path
         if not accept and has_outputs(wd, old):
@@ -920,6 +926,19 @@ def make_text(base: str, values: Dict[Tuple[str, str], Any]) -> str:
 # ---------------------------------------------------------------------------
 # 기존 JSON 설정 → INI
 # ---------------------------------------------------------------------------
+def _rel(v: Any) -> str:
+    """덱·결과 폴더 → 실행 폴더(cwd) 기준 상대경로. 실행 폴더 밖의 절대경로만 그대로 둔다."""
+    p = Path(os.path.normpath(Path(v).expanduser()))
+    if not p.is_absolute():
+        return str(p)
+    for a, b in ((p, Path.cwd()), (p.resolve(), Path.cwd().resolve())):      # 뒤는 링크로 된 경로
+        try:
+            return str(a.relative_to(b))
+        except ValueError:
+            pass
+    return str(p)
+
+
 def _show(kind: str, v: Any) -> str:
     """설정 값 → INI 에 적는 글자. 없음은 빈칸 (범위는 OFF)."""
     f = tpl_mod._fmt
@@ -930,9 +949,9 @@ def _show(kind: str, v: Any) -> str:
     if kind == "q":
         return ", ".join(f"{k.replace(',', '').replace(' ', '')} {f(x)}" for k, x in v.items())
     if kind == "d":
-        return str(Path(v).expanduser().absolute())
+        return _rel(v)
     if kind == "dl":
-        return ", ".join(str(Path(x).expanduser().absolute()) for x in ([v] if isinstance(v, str) else v))
+        return ", ".join(_rel(x) for x in ([v] if isinstance(v, str) else v))
     if kind == "p":
         return str(Path(v).expanduser().absolute()) if v else ""
     return ", ".join(f(x) for x in v) if isinstance(v, (list, tuple)) else f(v)
