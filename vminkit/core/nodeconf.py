@@ -1155,4 +1155,36 @@ def from_json(path: Path, cell: str, platform: str, version: str) -> Tuple[str, 
     return make_text(COMMON_TEXT, com), make_text(cell_text, cel), make_text(PDK_TEXT, pdk), notes
 
 
+def add_to_pdk(text: str, src: Path, cell: str, common: Flat, cell_text: str, pdk_text: str) -> Tuple[str, List[str]]:
+    """이미 있는 PDK 파일(text)에 cell 을 더한다 → (새 내용, 이 cell 에만 따로 적은 항목).
+
+    다른 cell 이 쓰는 값은 건드리지 않고, 이 cell 의 최종값이 JSON 과 달라지는 것만 [cell] / [cell.SECTION] 에 적는다.
+    common = 이 cell 에 적용되는 공용값, cell_text / pdk_text = from_json 이 만든 내용."""
+    def split(t: str) -> Tuple[Flat, Flat]:
+        base: Flat = {}
+        over: Flat = {}
+        for (sec, k), v in parse_text(t, str(src)).items():
+            if _alias(sec.upper(), "")[0] in SECTIONS:
+                base[(sec, k)] = v
+            elif sec.partition(".")[0] == cell:
+                over[(sec.partition(".")[2] or "PDK", k)] = v
+        return _check_layer(base, str(src), []), _check_layer(over, str(src), [])
+    want = {**common, **_check_layer(parse_text(cell_text, "cell"), str(src), [])}
+    b, o = split(pdk_text)
+    want.update({**b, **o})
+    base, over = split(text)
+    now = {**base, **over}
+    added: List[str] = []
+    for key in list(dict.fromkeys(list(now) + list(b) + list(o))):
+        sec, k = key
+        v = want.get(key, "")
+        if key in (("PDK", "PLATFORM"), ("PDK", "VERSION")) or (_same(v, now.get(key)) if key in now else not v):
+            continue
+        name = cell if sec == "PDK" else f"{cell}.{sec}"
+        text = set_value(text, name, k, v)
+        if sec != "DECK":
+            added.append(f"[{name}] {k}")
+    return text, added
+
+
 _DEFAULT_TPL = {"template_dir": None, "template_glob": "*{prefix}-{start}_{vop}V*.in"}
