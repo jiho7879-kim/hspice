@@ -51,6 +51,7 @@ KEEP_EXT = {".in", ".sp", ".spi", ".cir", ".inc", ".param", ".lib", ".tpl", ".in
             ".yml", ".csv", ".txt", ".md", ".png", ".pdf", ".xlsx", ".npz", ".pkl", ".py", ".sh"}
 JUNK_DIR_RE = re.compile(r"\.(pv\w*|valog|ic)$", re.IGNORECASE)
 SHARED_JUNK = ("*.pvadir", "*.pvdir", "*.elog", "fp.log", "*.fp.log", "ic", "valog", "*.valog")
+SEP = "._-@#"
 JOB_LOG_EXT = {".out", ".log", ".err", ".elog"}
 
 
@@ -226,6 +227,7 @@ class Folder:
         self.scan()
 
     def _load(self) -> None:
+        self._pos = 0
         try:
             for line in (self.path / LEGACY).read_text(encoding="utf-8").splitlines():
                 t = line.split()
@@ -233,8 +235,17 @@ class Folder:
                     self.rec[t[0]] = {"ids": t[1:2], "sub": True}
         except OSError:
             pass
+        self.reload()
+
+    def reload(self) -> None:
+        """기록에서 지난번 이후에 붙은 줄만 읽는다 (다른 터미널에서 다시 제출한 덱을 알기 위해)."""
         try:
-            for line in (self.path / RECORD).read_text(encoding="utf-8").splitlines():
+            with open(self.path / RECORD, "rb") as f:
+                f.seek(self._pos)
+                b = f.read()
+            b = b[:b.rfind(b"\n") + 1]              # 쓰는 중인 마지막 줄은 다음에
+            self._pos += len(b)
+            for line in b.decode("utf-8", "replace").splitlines():
                 try:
                     d = json.loads(line)
                     self.rec.setdefault(d.pop("deck"), {}).update(d)
@@ -261,20 +272,30 @@ class Folder:
         by_id = {j: n for n, r in self.rec.items() for j in r.get("ids") or []}
         self.files: Dict[str, List[str]] = {p.name: [] for p in self.decks}
         self.shared: List[str] = []
+        self.orphans: List[str] = []                 # 어느 덱 것인지 모르는 파일 (지우지 않음)
         for n in self.entries:
             if n in self.files:
                 continue
-            owner = None
-            for i in range(len(n) - 1, 0, -1):          # 가장 긴 덱 이름을 주인으로 (A 와 A_B 가 같이 있어도)
-                if n[i] in "._-@#" and n[:i] in stems:
-                    owner = stems[n[:i]]
-                    break
+            # 주인 = 파일 이름 앞부분과 정확히 같은 덱 이름. 바로 뒤가 구분 글자여야 하므로 TT-1 이 TT-10 의 파일을 갖지
+            # 않고, A 와 A_B 가 같이 있으면 긴 쪽이 주인이다. 앞의 점(숨김 파일)은 빼고 본다
+            m = n.lstrip(".")
+            owner = next((stems[m[:i]] for i in range(len(m) - 1, 0, -1) if m[i] in SEP and m[:i] in stems), None)
+            if owner is None and (os.path.splitext(n)[1].lower() in JOB_LOG_EXT or JUNK_DIR_RE.search(n)):
+                owner = self._inside(m, stems)          # run_<덱 이름>.log 처럼 앞에 다른 말이 붙은 로그
             if owner is None and os.path.splitext(n)[1].lower() in JOB_LOG_EXT:
                 owner = next((by_id[j] for j in re.findall(r"\d+", n) if j in by_id), None)
             if owner in self.files:
                 self.files[owner].append(n)
             elif any(fnmatchcase(n, g) for g in SHARED_JUNK):
                 self.shared.append(n)
+            else:
+                self.orphans.append(n)
+
+    @staticmethod
+    def _inside(n: str, stems: Dict[str, str]) -> Optional[str]:
+        cut = [i for i, c in enumerate(n) if c in SEP]
+        best = max((n[i + 1:j] for i in cut for j in cut if j > i + 1 and n[i + 1:j] in stems), key=len, default=None)
+        return stems[best] if best else None
 
     def _stat(self, name: str) -> Optional[Tuple[int, int]]:
         try:
@@ -349,11 +370,12 @@ class Tracker:
                 uniq.setdefault(str(Path(d).resolve()), Path(d))
         self.folders = [Folder(d, pattern, res.get(k)) for k, d in uniq.items()]
         self._gone: Set[str] = set()
-        self._cleaned: Set[Path] = set()
+        self._cleaned: Dict[Path, Any] = {}          # 종료를 확인한 덱 → 그때의 제출 시각
         self._over: Set[Path] = set()                # JOBID 직접 조회로 종료를 확인한 덱
         self.unsettled = 0                           # 끝난 것이 확실하지 않아 아직 정리하지 못한 덱 수
         self.freed = [0, 0]                          # 지운 개수, 바이트
         self.odd_dirs: Set[str] = set()
+        self.errors: Dict[str, str] = {}             # 지우지 못한 파일 → 이유
 
     def reopen(self) -> "Tracker":
         """같은 폴더를 디스크의 기록부터 새로 읽은 Tracker."""
@@ -375,13 +397,16 @@ class Tracker:
         ask: List[Tuple[Folder, Path, List[str]]] = []
         self.state: Dict[Path, str] = {}
         for f in self.folders:
+            f.reload()
             f.scan()
             wait_ids = {}
             left = []
             for p in f.decks:
                 if p in self._cleaned:
-                    self.state[p] = "done"
-                    continue
+                    if self._cleaned[p] == f.rec.get(p.name, {}).get("t") and f.measures(p.name):
+                        self.state[p] = "done"
+                        continue
+                    del self._cleaned[p]            # 다른 터미널에서 다시 제출했거나 결과가 없어짐
                 r = f.rec.get(p.name, {})
                 st = [(jobs or {}).get(j) for j in r.get("ids") or []]
                 if any(s and s - ENDED for s in st):
@@ -477,7 +502,7 @@ class Tracker:
             if a.exists():
                 os.replace(a, b)
                 moved.append((a, b))
-        self._cleaned.discard(p)
+        self._cleaned.pop(p, None)
         self._over.discard(p)
         return moved
 
@@ -504,11 +529,12 @@ class Tracker:
         for f in self.folders:
             states = [self.state.get(p) for p in f.decks]
             for p in f.decks:
-                if self.state.get(p) != "done" or p in self._cleaned:
+                if self.state.get(p) != "done":
                     continue
                 r = f.rec.get(p.name, {})
                 ids = r.get("ids") or []
-                over = (p in self._over or bool(r.get("sync"))
+                # 이미 정리한 덱도 매번 다시 본다: 로그가 job 이 끝난 뒤에 써지거나 네트워크 폴더에 늦게 보일 수 있다
+                over = (p in self._cleaned or p in self._over or bool(r.get("sync"))
                         or bool(ids) and all(j in (self._jobs or {}) for j in ids))     # DONE/EXIT 를 확인함
                 files = f.files[p.name]
                 if not over:
@@ -523,7 +549,7 @@ class Tracker:
                         if k and len(ex) < 8:
                             ex.append(name)
                 if not dry:
-                    self._cleaned.add(p)
+                    self._cleaned[p] = r.get("t")
             # 덱 이름이 안 붙은 공용 부산물은 이 폴더에서 도는 job 이 없을 때만
             if "done" in states and not {"active", "unknown"} & set(states):
                 for name in f.shared:
@@ -553,8 +579,41 @@ class Tracker:
             return False
         return True
 
-    @staticmethod
-    def _remove(p: Path, dry: bool) -> Tuple[int, int]:
+    def report(self) -> List[Tuple[str, str, int, int]]:
+        """classify 직후: 폴더의 모든 파일을 (처리, 이름 형태, 개수, 바이트)로 묶는다. 지워지지 않는 이유를 보기 위한 것."""
+        why = {"active": "안 지움: job 대기/실행 중", "failed": "안 지움: 실패한 덱 (원인 확인용)",
+               "unknown": "안 지움: job 상태 모름", "changed": "안 지움: 덱이 바뀌어 다시 돌려야 함", "new": "안 지움: 미제출"}
+        g: Dict[Tuple[str, str], List[int]] = {}
+        for f in self.folders:
+            busy = {"active", "unknown"} & {self.state.get(p) for p in f.decks}
+
+            def add(kind: str, name: str, stem: str = "", f: Folder = f) -> None:
+                e = f.entries[name]
+                shape = re.sub(r"\d+", "#", name.replace(stem, "{덱}", 1) if stem else name)
+                try:
+                    d = e.is_dir(follow_symlinks=False)
+                    size = 0 if d else e.stat(follow_symlinks=False).st_size
+                except OSError:
+                    return
+                c = g.setdefault((kind, shape + ("/" if d else "")), [0, 0])
+                c[0] += 1
+                c[1] += size
+            for p in f.decks:
+                add("남김: 입력", p.name, p.stem)
+                st = self.state.get(p, "new")
+                for n in f.files[p.name]:
+                    if n.endswith(STALE) or self._junk(f, p, n):
+                        add("지움" if st == "done" else why[st], n, p.stem)
+                    else:
+                        odd = str(f.path / n) in self.odd_dirs
+                        add("안 지움: 종류를 모르는 폴더" if odd else "남김: 결과·입력", n, p.stem)
+            for n in f.shared:
+                add("안 지움: 공용 파일, 도는 job 있음" if busy else "지움", n)
+            for n in f.orphans:
+                add("안 지움: 어느 덱 것인지 모름", n)
+        return sorted(((k, s, c[0], c[1]) for (k, s), c in g.items()), key=lambda x: (x[0], -x[2]))
+
+    def _remove(self, p: Path, dry: bool) -> Tuple[int, int]:
         try:
             if p.is_dir() and not p.is_symlink():
                 size = 0
@@ -569,8 +628,12 @@ class Tracker:
                 size = os.lstat(p).st_size
                 if not dry:
                     p.unlink()
+            self.errors.pop(p.name, None)
             return 1, size
-        except OSError:
+        except FileNotFoundError:
+            return 0, 0
+        except OSError as e:                        # 권한 없음, 아직 열려 있음 등: 다음 확인 때 다시 시도한다
+            self.errors[p.name] = e.strerror or str(e)
             return 0, 0
 
 
@@ -584,6 +647,7 @@ class Group:
     unsettled = property(lambda self: sum(t.unsettled for t in self.trackers))
     freed = property(lambda self: [sum(t.freed[i] for t in self.trackers) for i in (0, 1)])
     odd_dirs = property(lambda self: set().union(*(t.odd_dirs for t in self.trackers)))
+    errors = property(lambda self: {k: v for t in self.trackers for k, v in t.errors.items()})
 
     def classify(self) -> Dict[str, Any]:
         cls = [t.classify() for t in self.trackers]

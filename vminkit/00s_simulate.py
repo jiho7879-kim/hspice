@@ -192,6 +192,9 @@ def print_clean(tr: J.Tracker, before: Tuple[int, int] = (0, 0)) -> None:
     n, b = tr.freed[0] - before[0], tr.freed[1] - before[1]
     if n:
         print(f"  부산물 {n}개 삭제, {J.human(b)} 확보")
+    if tr.errors:
+        k = sorted(tr.errors)[0]
+        print(f"  [주의] 지우지 못한 파일 {len(tr.errors)}개. 예: {k} ({tr.errors[k]})")
     if tr.odd_dirs:
         ex = ", ".join(sorted(tr.odd_dirs)[:3])
         print(f"  [참고] 종류를 모르는 폴더 {len(tr.odd_dirs)}개는 지우지 않았습니다: {ex}")
@@ -319,7 +322,7 @@ def wait(tr: Any, poll: float, stall_min: float = 60) -> Dict[str, Any]:
     """도는 job 이 없어질 때까지 기다리면서 끝난 덱의 부산물을 지운다. 일부가 kill 되어도 나머지는 끝까지 기다린다."""
     print(f"결과를 기다리면서 끝난 덱의 부산물을 정리합니다 ({poll:g}초마다 확인). Ctrl+C 로 멈춰도 job 은 계속 돕니다."
           if tr.clean_on else f"결과를 기다립니다 ({poll:g}초마다 확인). Ctrl+C 로 멈춰도 job 은 계속 돕니다.")
-    prev, t_change, again, settle = "", time.time(), False, 0.0
+    prev, t_change, again, settle, warned = "", time.time(), False, 0.0, False
     while True:
         cl = check(tr)
         line = status_line(cl)
@@ -327,6 +330,9 @@ def wait(tr: Any, poll: float, stall_min: float = 60) -> Dict[str, Any]:
             print(f"  {time.strftime('%H:%M:%S')}  {line}"
                   + (f" · 정리 {J.human(tr.freed[1])}" if tr.freed[0] else ""), flush=True)
             prev, t_change = line, time.time()
+        if tr.errors and not warned:
+            warned = True
+            print_clean(tr, tuple(tr.freed))
         if not cl["active"]:
             if tr.clean_on and tr.unsettled and not cl["unknown"]:
                 if not settle:                  # LSF 로 종료를 확인 못 한 덱: 파일이 더 안 바뀌는 것을 보고 정리
@@ -391,6 +397,14 @@ def main(argv: Optional[List[str]] = None) -> None:
         n, size, ex = tr.clean(dry=a.dry_run)
         if a.dry_run:
             print(f"  지울 부산물 {n}개, {J.human(size)}" + (f"  예: {', '.join(ex)}" if ex else ""))
+            if tr.unsettled:
+                print(f"  결과는 있지만 job 종료를 확인하지 못한 덱 {tr.unsettled}개는 파일이 {J.QUIET_SEC // 60}분 동안 그대로면 지움")
+            rows = tr.report()
+            print("\n  폴더의 파일을 처리 방법별로 묶은 것 ({덱} = 덱 이름, # = 숫자)")
+            for k, shape, cnt, b in rows[:60]:
+                print(f"    {k:<28} {cnt:>7}개 {J.human(b):>10}  {shape}")
+            if len(rows) > 60:
+                print(f"    … 외 {len(rows) - 60}종류")
         elif not n:
             print("  지울 부산물이 없습니다.")
         print_clean(tr)

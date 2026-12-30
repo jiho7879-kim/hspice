@@ -221,6 +221,54 @@ def cleanup(L):
     assert set(L.states().values()) == {"done"} and L.new_subs() == []
 
 
+def names_and_late_files(L):
+    """한 폴더에 이름이 비슷한 덱이 같이 있을 때: 끝난 덱의 파일만 지운다."""
+    done, others = "SNMR_TT-1_0.4V", ("SNMR_TT-10_0.4V", "SNMR_TT-1_0.45V", "SNMR_TT-11_0.4V", "XSNMR_TT-1_0.4V")
+    L.deck(done, *others)
+    L.go()
+    for n in others:
+        L.junk(n)                               # 아직 도는 중
+        (L.d / f"{n}.md0").write_text(table(3))
+    L.finish(done)
+    (L.d / f".{done}.pvadir").mkdir()           # 숨김 폴더, 앞에 다른 말이 붙은 로그
+    (L.d / f"run_{done}.log").write_text("x")
+    (L.d / f"run_{others[0]}.log").write_text("x")
+    (L.d / "unknown_7.bin").write_text("x")
+    before = {n: L.left(n) for n in others}
+    tr = sim.make_tracker(L.cfg, [L.d])
+    sim.check(tr)
+    assert L.left(done) == [".in", ".md0"] and {n: L.left(n) for n in others} == before
+    left = os.listdir(L.d)
+    assert f".{done}.pvadir" not in left and f"run_{done}.log" not in left
+    assert f"run_{others[0]}.log" in left and "unknown_7.bin" in left
+    kinds = {(k, s) for k, s, _, _ in tr.report()}
+    assert ("안 지움: 어느 덱 것인지 모름", "unknown_#.bin") in kinds and ("안 지움: job 대기/실행 중", "{덱}.log") in kinds
+    # 정리한 뒤에 늦게 생긴 로그도 같은 실행 안에서 지운다
+    (L.d / f"{done}.out").write_text("late")
+    sim.check(tr)
+    assert L.left(done) == [".in", ".md0"]
+    # 못 지운 파일은 알리고 다음에 다시 시도한다
+    (L.d / f"{done}.log").write_text("x")
+    real = J.Path.unlink
+
+    def deny(self, *a, **k):
+        raise PermissionError(13, "Permission denied")
+    J.Path.unlink = deny
+    try:
+        sim.check(tr)
+    finally:
+        J.Path.unlink = real
+    assert tr.errors == {f"{done}.log": "Permission denied"}
+    sim.check(tr)
+    assert not tr.errors and L.left(done) == [".in", ".md0"]
+    # 다른 터미널에서 다시 제출하면, 이미 정리한 덱이어도 도는 동안은 건드리지 않는다
+    assert L.new_subs("--redo") == [done]
+    L.junk(done)
+    now = L.left(done)
+    sim.check(tr)
+    assert L.left(done) == now and len(tr.classify()["active"]) == 5
+
+
 def lsf_trouble(L):
     L.deck("A", "B", "C")
     L.go()
@@ -363,7 +411,7 @@ def old_folder(L):
 
 
 def main():
-    for fn in (rerun_only_missing, run_pend_tally, deck_changed, cleanup, lsf_trouble, submit_trouble, waiting,
+    for fn in (rerun_only_missing, run_pend_tally, deck_changed, cleanup, names_and_late_files, lsf_trouble, submit_trouble, waiting,
                clean_while_submitting, many_cells, old_folder):
         lab(fn)
     assert J.parse_job_ids("Job <12[1-4]> is submitted\njob id: 34") == ["12", "34"]
