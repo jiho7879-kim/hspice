@@ -16,9 +16,12 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -355,48 +358,84 @@ def new_cell(current: Optional[str]) -> Optional[str]:
     return pick_target(current, node) if nc.list_files(node, "pdk") else current
 
 
+CONVERTED: Dict[str, str] = {}      # 방금 변환한 node / PDK. 다음 cell 을 변환할 때 기본값
+
+
+def _write_keep(p: Path, text: str) -> bool:
+    """_write_new 와 같지만 이미 있는 파일은 .bak_<시각> 으로 남기고 바꾼다."""
+    if not p.exists():
+        return _write_new(p, text)
+    try:
+        if p.read_bytes() == text.encode("utf-8"):
+            print(f"  그대로 씁니다: {p}")
+            return True
+        stem = f"{p.name}.bak_{time.strftime('%Y%m%d_%H%M%S')}"
+        bak = next(b for b in (p.with_name(stem + (f"_{i}" if i else "")) for i in range(10000)) if not b.exists())
+        shutil.copy2(p, bak)
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError as e:
+        print(f"  → 저장하지 못했습니다: {e}")
+        return False
+    print(f"  고쳤습니다: {p}   (이전 내용: {bak.name})")
+    return True
+
+
 def convert_json(current: Optional[str], p: Optional[str] = None) -> Optional[str]:
     from core import nodeconf as nc
     from core.config import ConfigError
     p = p or pick_json(current)
     if not p:
         return current
-    node = _name("node 이름 (예: 8nm)")
+    was = dict(CONVERTED)
+    node = _name("node 이름 (예: 8nm)", was.get("node"))
     cell = _name("cell 이름 (예: HD)") if node else None
-    plat = _name("PLATFORM (예: LPP)") if cell else None
-    ver = _name("VERSION (예: v1.0)") if plat else None
+    plat = _name("PLATFORM (예: LPP)", was.get("plat")) if cell else None
+    ver = _name("VERSION (예: v1.0)", was.get("ver")) if plat else None
     if not ver:
+        return current
+    if cell.split(".")[0].upper() in nc.SECTIONS or "." in cell:
+        print("  → 이 이름은 INI 항목 이름과 겹치거나 점(.)이 있어 쓸 수 없습니다")
         return current
     root = _save_dir("INI 파일")
     if root is None:
         return current
+    fc, fp = root / node / "cells" / f"{cell}.ini", root / node / "pdk" / f"{plat}_{ver}.ini"
+    if fc.exists() and not yes(f"{cell} 이 이미 있습니다: {fc}\n  이 JSON 의 값으로 바꿀까요? (지금 파일은 .bak 으로 남김)", False):
+        return current
+    # 공용 폴더에 저장하면 공용 폴더 파일만 기준으로 삼는다 (내 폴더 값은 다른 사람에게 안 보인다)
+    roots = [r for _, r in nc.node_roots()]
+    roots = roots[roots.index(root):]
     try:
         com, ce, pd, notes = nc.from_json(Path(p), cell, plat, ver)
+        jc = nc.parse_text(com, "json")
+        common = jc
+        if any((r / "common.ini").is_file() for r in roots):
+            # 공용값과 다른 것은 cell 파일에 덮어쓰기로 남겨서 JSON 과 같은 값이 나오게 한다
+            merged = nc.parse_text(nc.COMMON_TEXT, "기본값")
+            for r in reversed(roots):
+                if (r / "common.ini").is_file():
+                    merged.update(nc.read_layer(r / "common.ini"))
+            extra = {k: v for k, v in jc.items() if not nc._same(v, merged.get(k))}
+            extra.update({k: "" for k, v in merged.items() if v and k not in jc})   # JSON 에 없던 값
+            ce, common, com = nc.make_text(ce, extra), merged, None
+            if extra:
+                notes.append(f"기존 common.ini 와 다른 값 {len(extra)}개는 cell 파일에 적었습니다: "
+                             + ", ".join(f"[{s}] {k}" for s, k in extra))
+        # 같은 PDK 를 다른 cell 이 이미 쓰고 있으면 그 파일에 이 cell 만 다른 값을 더한다
+        src = next((r / node / "pdk" / fp.name for r in roots if (r / node / "pdk" / fp.name).is_file()), None)
+        if src:
+            pd, added = nc.add_to_pdk(nc.read_text(src), src, cell, common, ce, pd)
+            if added:
+                notes.append(f"PDK 파일의 값과 다른 {len(added)}개는 이 cell 에만 적용되게 PDK 파일에 더했습니다: " + ", ".join(added))
     except (nc.NodeConfError, ConfigError, OSError, ValueError, KeyError) as e:
         print(f"  → 바꾸지 못했습니다: {e}")
         return current
-    existing = next((r / "common.ini" for _, r in nc.node_roots() if (r / "common.ini").is_file()), None)
-    if existing:
-        # 공용값과 다른 것은 cell 파일에 덮어쓰기로 남겨서 JSON 과 같은 값이 나오게 한다
-        merged = nc.parse_text(nc.COMMON_TEXT, "기본값")
-        for _, r in reversed(nc.node_roots()):
-            if (r / "common.ini").is_file():
-                merged.update(nc.read_layer(r / "common.ini"))
-        extra = {k: v for k, v in nc.parse_text(com, "json").items() if not nc._same(v, merged.get(k))}
-        extra.update({k: "" for k, v in merged.items() if v and k not in nc.parse_text(com, "json")})   # JSON 에 없던 값
-        ce = nc.make_text(ce, extra)
-        if extra:
-            notes.append(f"기존 common.ini 와 다른 값 {len(extra)}개는 cell 파일에 적었습니다: "
-                         + ", ".join(f"[{s}] {k}" for s, k in extra))
-    files = [(root / node / "cells" / f"{cell}.ini", ce), (root / node / "pdk" / f"{plat}_{ver}.ini", pd)]
-    if not existing:
-        files.insert(0, (root / "common.ini", com))
-    dup = [str(f) for f, _ in files if f.exists()]
-    if dup:
-        print("  → 이미 있어서 멈춥니다: " + ", ".join(dup))
-        return current
-    for f, tx in files:
-        _write_new(f, tx)
+    for f, tx in ([(root / "common.ini", com)] if com else []) + [(fc, ce), (fp, pd)]:
+        if not _write_keep(f, tx):
+            return current
+    CONVERTED.update(node=node, plat=plat, ver=ver)
     for n in notes:
         print(f"  [참고] {n}")
     n, bad = nc.compare_json(Path(p), nc.Target(node, cell, f"{plat}_{ver}"))

@@ -69,6 +69,69 @@ def other(path, v):
     return str(v) + "_x"
 
 
+def many_cells(tmp: Path) -> None:
+    """같은 node / PDK 에 cell 을 여러 개 변환해도 모두 남고, 서로의 값을 바꾸지 않는다."""
+    import start
+    sh, me = tmp / "shared", tmp / "me"
+    me.mkdir()
+    os.environ["VMINKIT_SHARED"] = str(sh)
+    os.chdir(me)
+    start._remember = lambda c: c
+
+    def run(cell, js, *ans, name=None):
+        p = me / f"{name or cell}.json"
+        p.write_text(json.dumps(js), encoding="utf-8")
+        it = iter(ans)
+        start._input = lambda q="": next(it)
+        got = start.convert_json(None, str(p))
+        assert not list(it), "남은 답"
+        return got
+
+    def same(cell, name=None):
+        n, bad = nc.compare_json(me / f"{name or cell}.json", nc.Target("8nm", cell, "LPP_v1"))
+        assert n > 200 and not bad, (cell, bad)
+
+    def cell_js(i):
+        js = copy.deepcopy(EXAMPLE)
+        js["deck_template"]["values"]["SPICE_MODEL_PU1"] = js["deck_template"]["values"]["SPICE_MODEL_PU2"] = f"pch_{i}"
+        js["modes"]["read"]["deck_out_dir"] = f"/data/{i}/read"
+        return js
+    EXAMPLE["deck_template"]["values"]["SPICE_LIB"] = "/pdk/hd.lib"
+    hc, hd, ull = cell_js("hc"), cell_js("hd"), cell_js("ull")
+    ull["deck_template"]["values"]["SPICE_LIB"] = "/pdk/ull.lib"          # cell 마다 다른 PDK 값, template, corner section
+    ull["corners"]["template"] = "/tpl/ull_tr.tpl"
+    ull["corners"]["corner_values"] = {"FSG": "fsg_ull"}
+    hd["yield_target"]["array_mb"] = 64
+    assert run("HC", hc, "8nm", "HC", "LPP", "v1", "2", "1") == "8nm/HC/LPP_v1"
+    run("HD", hd, "", "HD", "", "", "2", "2")                               # node / PDK 는 방금 것이 기본값
+    run("ULL", ull, "", "ULL", "", "", "2", "a")
+    assert list(nc.list_files("8nm", "cells")) == ["HC", "HD", "ULL"] and list(nc.list_files("8nm", "pdk")) == ["LPP_v1"]
+    for c in ("HC", "HD", "ULL"):
+        same(c)
+    pdk = sh / "nodes/8nm/pdk/LPP_v1.ini"
+    tx = pdk.read_text(encoding="utf-8")
+    assert "[ULL]\nSPICE_LIB = /pdk/ull.lib" in tx and "[HD]\n" not in tx, tx
+
+    # 이미 있는 cell: 거절하면 그대로, 바꾸면 이전 파일을 남긴다
+    keep = (sh / "nodes/8nm/cells/HC.ini").read_bytes()
+    hc["modes"]["read"].update(temperature_C=77, deck_out_dir="/data/hc2/read")
+    run("HC", hc, "", "HC", "", "", "2", "n", name="HC2")
+    assert (sh / "nodes/8nm/cells/HC.ini").read_bytes() == keep
+    run("HC", hc, "", "HC", "", "", "2", "y", "1", name="HC2")
+    assert [b.read_bytes() for b in (sh / "nodes/8nm/cells").glob("HC.ini.bak_*")] == [keep]
+    same("HC", "HC2")
+    same("HD")
+    same("ULL")
+
+    # 내 폴더에 저장: 공용 PDK 내용을 이어받아 다른 cell 이 그대로 돌아간다
+    run("SP", cell_js("sp"), "", "SP", "", "", "1", "1")
+    assert not (sh / "nodes/8nm/cells/SP.ini").exists() and pdk.read_text(encoding="utf-8").count("[SP") == 0
+    for c, n in (("SP", None), ("HC", "HC2"), ("HD", None), ("ULL", None)):
+        same(c, n)
+    del os.environ["VMINKIT_SHARED"]
+    print("  같은 PDK 에 cell 4개 변환: 모두 남고 값도 JSON 과 같음")
+
+
 def main() -> None:
     old = os.getcwd()
     with tempfile.TemporaryDirectory() as t:
@@ -163,6 +226,8 @@ def main() -> None:
         # 처음 버전의 이름(READ / WRITE / VTSAT)으로 적은 INI 도 읽는다
         lay = nc._check_layer(nc.parse_text("[TEMPLATE]\nREAD=/a\nVTSAT=/b\n[MEASURE]\nWRITE_FILE=x\n[VALUES.VTSAT]\nK=1\n", "f"), "f", [])
         assert lay == {("TEMPLATE", "SNMR"): "/a", ("TEMPLATE", "TR"): "/b", ("MEASURE", "BWRM_FILE"): "x", ("VALUES.TR", "K"): "1"}
+        (tmp / "many").mkdir()
+        many_cells(tmp / "many")
         os.chdir(old)
     print("OK test_json_ini")
 
